@@ -148,6 +148,11 @@ fn describe(ext: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// Icon id of a known extension ("pdf", "image", "video", …).
+pub fn ext_icon(ext: &str) -> Option<&'static str> {
+    describe(ext).map(|d| d.1)
+}
+
 /// ".ts" is both TypeScript and MPEG transport-stream video (TV recordings,
 /// downloads). Source files are small; anything over a few MB is video.
 fn describe_entry(e: &Entry) -> Option<(&'static str, &'static str)> {
@@ -177,6 +182,11 @@ pub fn kind_label(e: &Entry) -> Cow<'static, str> {
         None if ext.is_empty() => Cow::Borrowed("File"),
         None => Cow::Owned(format!("{} File", ext.to_uppercase())),
     }
+}
+
+/// Icon for a bare file name (files inside a zip).
+pub fn icon_for_name(name: &str) -> &'static str {
+    describe(extension(&name.to_lowercase())).map(|(_, i)| i).unwrap_or("file")
 }
 
 pub fn icon(e: &Entry) -> &'static str {

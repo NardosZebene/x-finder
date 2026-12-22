@@ -14,6 +14,8 @@ export global Tip {
 export component TipSource inherits Rectangle {
     in property <string> tip;
     in property <bool> hovering;
+    // Show the tip above instead of below (bottom of the window).
+    in property <bool> above;
     property <bool> armed;
 
     Timer {
@@ -23,7 +25,7 @@ export component TipSource inherits Rectangle {
             root.armed = true;
             Tip.text = root.tip;
             Tip.x = root.absolute-position.x + root.width / 2;
-            Tip.y = root.absolute-position.y + root.height + 6px;
+            Tip.y = root.above ? root.absolute-position.y - 30px : root.absolute-position.y + root.height + 6px;
             Tip.shown = true;
         }
     }
@@ -69,6 +71,8 @@ export component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> active: false;
     in property <length> icon-size: 16px;
+    // Hovered (lets a parent keep hover buttons shown while over them).
+    out property <bool> hovered: ta.has-hover;
     callback clicked();
 
     width: 30px;
@@ -142,21 +146,21 @@ export component Splitter inherits Rectangle {
 export component TagDots inherits HorizontalLayout {
     in property <int> mask;
     in property <bool> right-aligned;
-    height: 10px;
-    // Each set tag takes 12px (a 10px dot and a small gap); tags that aren't
+    height: 7px;
+    // Each set tag takes 9px (a 7px dot and a small gap); tags that aren't
     // set take no room at all, so dots line up the same whatever the colour.
     spacing: 0px;
     alignment: root.right-aligned ? LayoutAlignment.end : LayoutAlignment.start;
     for c[i] in Theme.tag-colors: Rectangle {
         property <bool> on: Math.mod(floor(root.mask / Math.pow(2, i)), 2) == 1;
-        width: self.on ? 12px : 0px;
-        height: 10px;
+        width: self.on ? 9px : 0px;
+        height: 7px;
         visible: self.on;
         Rectangle {
             x: root.right-aligned ? 2px : 0px;
-            width: 10px;
-            height: 10px;
-            border-radius: 5px;
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
             background: c;
         }
     }

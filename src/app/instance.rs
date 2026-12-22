@@ -21,10 +21,11 @@ pub fn start_from_arg(arg: Option<&str>) -> (Location, Option<String>) {
         .map(|a| a.trim().trim_matches('"'))
         // Win+E: the start folder.
         .filter(|a| *a != "--start")
-        .map(|a| a.strip_prefix("/select,").unwrap_or(a))
         .and_then(|a| {
+            let picked = a.starts_with("/select,");
+            let a = a.strip_prefix("/select,").unwrap_or(a);
             let p = Path::new(a);
-            if p.is_file() {
+            if p.is_file() || (picked && p.is_dir()) {
                 select = p.file_name().map(|n| n.to_string_lossy().into_owned());
                 return p.parent().map(|d| Location::Dir(d.to_path_buf()));
             }
@@ -194,8 +195,7 @@ pub(crate) fn open_caught(dir: std::path::PathBuf, names: Vec<String>) {
                 // Already showing it (X Finder was started with it).
                 a.navigate(loc, names.first().cloned());
             } else {
-                a.open_tab(loc, true);
-                a.tabs[a.active].pending_select = names.first().cloned();
+                a.reveal_in_tab(loc, names.first().cloned());
             }
             if names.len() > 1 {
                 a.select_after = names;
@@ -210,7 +210,11 @@ fn open_from_outside(arg: String) {
     let _ = slint::invoke_from_event_loop(move || {
         with_app(|a| {
             if let Some(dir) = arg.strip_prefix("--relay,") {
-                if a.catcher.is_some() {
+                #[cfg(windows)]
+                let direct = super::shell_window::is_registered();
+                #[cfg(not(windows))]
+                let direct = false;
+                if a.catcher.is_some() && !direct {
                     finder_rs::core::explorer_catch::relay(dir.into(), true);
                     return;
                 }
@@ -226,11 +230,10 @@ fn open_from_outside(arg: String) {
                 a.start_over(loc, select);
             } else if arg == "--start" && super::window_hidden() {
                 // Remembered tabs: just show them again.
+            } else if select.is_some() {
+                a.reveal_in_tab(loc, select);
             } else {
                 a.open_tab(loc, true);
-                if let Some(name) = select {
-                    a.tabs[a.active].pending_select = Some(name);
-                }
             }
             a.bring_to_front();
         });
@@ -280,6 +283,11 @@ mod imp {
             // The app handles the release (a drop, say) first.
             let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
             super::with_app(|a| a.press_released(moved));
+            // A drag just ended: its picture under the cursor can stay
+            // painted where it was let go. Draw everything again.
+            if moved {
+                slint::Timer::single_shot(std::time::Duration::from_millis(0), crate::app::repaint_all);
+            }
             return r;
         }
         // Files dragged past the window's edge: hand them to Windows' own
@@ -344,6 +352,7 @@ mod imp {
         }
         unsafe { DefSubclassProc(hwnd, WM_LBUTTONUP, WPARAM(0), away) };
         super::with_app(|a| a.after_drag_out());
+        slint::Timer::single_shot(std::time::Duration::from_millis(0), crate::app::repaint_all);
     }
 
     /// Windows drag and drop of `paths`, with the shell's own data (the same

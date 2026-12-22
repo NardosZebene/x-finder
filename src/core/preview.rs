@@ -12,9 +12,19 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use super::format;
 use super::shell::{self, Pixels};
+
+/// Settings → HTML files: 0 picture made by Edge, 1 text, 2 source code.
+pub static HTML_MODE: AtomicU8 = AtomicU8::new(0);
+/// Settings → zip files list what's inside.
+pub static ZIP_LIST: AtomicBool = AtomicBool::new(true);
+/// Settings → programs and shortcuts show their own big icon.
+pub static PROGRAM_ICONS: AtomicBool = AtomicBool::new(true);
+/// Settings → EPUB books show their text.
+pub static EPUB_TEXT: AtomicBool = AtomicBool::new(true);
 
 const TEXT_LIMIT: usize = 1 << 20; // 1 MB of text
 const LINE_LIMIT: usize = 20_000;
@@ -50,6 +60,10 @@ pub enum Content {
     /// Rendered Markdown, Word or PowerPoint.
     Doc { blocks: Vec<Block>, truncated: bool },
     Table { title: String, rows: Vec<Vec<String>>, truncated: bool },
+    /// A program's or shortcut's own icon (large, shown at icon size).
+    Icon(Pixels),
+    /// The files inside a zip: (path inside, size); `more` not listed.
+    Files { rows: Vec<(String, u64)>, more: usize },
     /// Nothing to render; the UI shows a large icon and this note.
     Nothing(String),
 }
@@ -69,6 +83,8 @@ pub enum Kind {
     PowerPoint,
     Excel,
     Csv,
+    /// E-book: title, author and the chapters' text.
+    Epub,
     Other,
 }
 
@@ -88,6 +104,7 @@ pub fn classify(name: &str) -> Kind {
         "pptx" | "pptm" | "potx" => Kind::PowerPoint,
         "xlsx" | "xlsm" | "xltx" => Kind::Excel,
         "csv" | "tsv" => Kind::Csv,
+        "epub" => Kind::Epub,
         "txt" | "log" | "text" | "rtf" | "nfo" => Kind::Text { mono: false },
         "rs" | "py" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "json" | "toml" | "yaml" | "yml" | "xml" | "html"
         | "htm" | "css" | "scss" | "c" | "h" | "hpp" | "cpp" | "cc" | "cxx" | "cs" | "java" | "kt" | "go" | "rb"
@@ -138,6 +155,39 @@ pub fn has_thumbnail(name: &str) -> bool {
 /// Builds the preview for `path`. `px` is the target size in pixels.
 pub fn load(path: &Path, px: u32) -> Content {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let lower = name.to_lowercase();
+    match format::extension(&lower) {
+        // Programs and shortcuts: their own icon, big.
+        "exe" | "lnk" | "msi" | "url" | "appref-ms" | "cpl" | "scr" | "msc" if PROGRAM_ICONS.load(Ordering::Relaxed) => {
+            if let Some(px) = shell::icon(path, 256).or_else(|| shell::icon(path, 64)) {
+                return Content::Icon(px);
+            }
+        }
+        "zip" if ZIP_LIST.load(Ordering::Relaxed) => {
+            if let Some(c) = zip_list(path) {
+                return c;
+            }
+        }
+        "html" | "htm" | "xhtml" => match HTML_MODE.load(Ordering::Relaxed) {
+            0 => {
+                if let Some(png) = super::webshot::shot(path)
+                    && let Some(img) = shell::thumbnail(&png, px)
+                {
+                    return Content::Image(img);
+                }
+                if let Some(c) = html_file(path) {
+                    return c;
+                }
+            }
+            1 => {
+                if let Some(c) = html_file(path) {
+                    return c;
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
     match classify_path(path) {
         Kind::Image => match shell::thumbnail(path, px) {
             Some(img) => Content::Image(img),
@@ -161,6 +211,8 @@ pub fn load(path: &Path, px: u32) -> Content {
         Kind::Text { mono } => text(path, mono),
         Kind::Word => office(path, px, docx),
         Kind::PowerPoint => office(path, px, pptx),
+        Kind::Epub if !EPUB_TEXT.load(Ordering::Relaxed) => thumbnail_or(path, px, String::new()),
+        Kind::Epub => office(path, px, epub),
         Kind::Excel => match xlsx(path) {
             Ok((title, rows, truncated)) => Content::Table { title, rows, truncated },
             Err(e) => thumbnail_or(path, px, e),
@@ -470,12 +522,64 @@ fn unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#10;", "\n")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let hit = tail[1..]
+            .find(';')
+            .filter(|&j| j <= 10)
+            .and_then(|j| entity(&tail[1..=j]).map(|c| (c, j + 1)));
+        match hit {
+            Some((c, j)) => {
+                out.push(c);
+                rest = &tail[j + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn entity(name: &str) -> Option<char> {
+    if let Some(n) = name.strip_prefix('#') {
+        let v = match n.strip_prefix(['x', 'X']) {
+            Some(h) => u32::from_str_radix(h, 16).ok()?,
+            None => n.parse().ok()?,
+        };
+        return char::from_u32(v);
+    }
+    Some(match name {
+        "lt" => '<',
+        "gt" => '>',
+        "amp" => '&',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        "mdash" => '—',
+        "ndash" => '–',
+        "hellip" => '…',
+        "copy" => '©',
+        "reg" => '®',
+        "trade" => '™',
+        "lsquo" => '‘',
+        "rsquo" => '’',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "bull" => '•',
+        "middot" => '·',
+        "laquo" => '«',
+        "raquo" => '»',
+        "times" => '×',
+        "euro" => '€',
+        "deg" => '°',
+        _ => return None,
+    })
 }
 
 fn attr<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
@@ -532,6 +636,219 @@ fn docx(path: &Path) -> Result<Vec<Block>, String> {
             _ => {}
         },
     });
+    Ok(out)
+}
+
+/// EPUB: the book's title and author, then its chapters in reading order
+/// (the spine), headings and paragraphs kept.
+/// The files inside a zip, read from its directory only (instant).
+fn zip_list(path: &Path) -> Option<Content> {
+    const MAX: usize = 3000;
+    let mut z = zip::ZipArchive::new(File::open(path).ok()?).ok()?;
+    let (mut rows, mut more) = (Vec::new(), 0usize);
+    for i in 0..z.len() {
+        let Ok(e) = z.by_index_raw(i) else { continue };
+        if e.is_dir() {
+            continue;
+        }
+        if rows.len() < MAX {
+            let name = e.name().map(|n| n.into_owned()).unwrap_or_default();
+            rows.push((name, e.size()));
+        } else {
+            more += 1;
+        }
+    }
+    if rows.is_empty() {
+        return Some(Content::Nothing("This zip file is empty.".into()));
+    }
+    Some(Content::Files { rows, more })
+}
+
+/// An HTML page as simple rendered text: title, headings, paragraphs, lists.
+fn html_file(path: &Path) -> Option<Content> {
+    let (src, truncated) = read_text(path).ok()?;
+    let lower = src.to_ascii_lowercase();
+    let mut out = Vec::new();
+    if let Some(a) = lower.find("<title")
+        && let Some(b) = lower[a..].find('>')
+        && let Some(c) = lower[a + b..].find("</title")
+    {
+        let t = unescape(&src[a + b + 1..a + b + c]).split_whitespace().collect::<Vec<_>>().join(" ");
+        if !t.is_empty() {
+            out.push(Block { kind: BlockKind::H1, text: t });
+        }
+    }
+    html_blocks(&src, &mut out);
+    if out.len() >= 2 && out[0].kind == BlockKind::H1 && out[1].kind == BlockKind::H1 && out[0].text == out[1].text {
+        out.remove(1);
+    }
+    if out.len() <= 1 {
+        return None;
+    }
+    let truncated = truncated || out.len() >= BLOCK_LIMIT;
+    Some(Content::Doc { blocks: out, truncated })
+}
+
+/// HTML/XHTML body → blocks (EPUB chapters and .html files).
+fn html_blocks(html: &str, out: &mut Vec<Block>) {
+    let has_body = html.to_ascii_lowercase().contains("<body");
+    let (mut cur, mut kind, mut in_body, mut skip) = (String::new(), BlockKind::Para, !has_body, 0u32);
+    let flush = |cur: &mut String, kind: BlockKind, out: &mut Vec<Block>| {
+        let text = cur.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.is_empty() && out.len() < BLOCK_LIMIT {
+            let text = if kind == BlockKind::Bullet { format!("•  {text}") } else { text };
+            out.push(Block { kind, text });
+        }
+        cur.clear();
+    };
+    walk_xml(html, |ev| match ev {
+        Xml::Text(t) => {
+            if in_body && skip == 0 {
+                cur.push_str(t);
+            }
+        }
+        Xml::Tag(name, _, end) => {
+            let local = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
+            match (local.as_str(), end) {
+                ("body", e) => in_body = !e,
+                ("script" | "style" | "noscript" | "svg" | "template" | "head" | "title", false) => skip += 1,
+                ("script" | "style" | "noscript" | "svg" | "template" | "head" | "title", true) => {
+                    skip = skip.saturating_sub(1)
+                }
+                ("br", _) => cur.push(' '),
+                ("td" | "th", true) => cur.push_str("   "),
+                ("hr", false) if in_body && skip == 0 => {
+                    flush(&mut cur, kind, out);
+                    if out.len() < BLOCK_LIMIT {
+                        out.push(Block { kind: BlockKind::Rule, text: String::new() });
+                    }
+                }
+                (
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "blockquote" | "div" | "pre" | "tr" | "dt"
+                    | "dd" | "section" | "article" | "header" | "footer" | "nav" | "main" | "aside" | "figure"
+                    | "figcaption" | "ul" | "ol" | "table" | "form" | "details" | "summary",
+                    e,
+                ) => {
+                    if skip == 0 {
+                        flush(&mut cur, kind, out);
+                    } else {
+                        cur.clear();
+                    }
+                    kind = if e {
+                        BlockKind::Para
+                    } else {
+                        match local.as_str() {
+                            "h1" => BlockKind::H1,
+                            "h2" => BlockKind::H2,
+                            "h3" | "h4" | "h5" | "h6" => BlockKind::H3,
+                            "li" => BlockKind::Bullet,
+                            "blockquote" => BlockKind::Quote,
+                            "pre" => BlockKind::Code,
+                            _ => BlockKind::Para,
+                        }
+                    };
+                }
+                _ => {}
+            }
+        }
+    });
+    if skip == 0 {
+        flush(&mut cur, BlockKind::Para, out);
+    }
+}
+
+fn epub(path: &Path) -> Result<Vec<Block>, String> {
+    let mut z = open_zip(path).map_err(|_| "This e-book isn't a valid EPUB file.".to_string())?;
+    let container = zip_text(&mut z, "META-INF/container.xml").ok_or("This e-book has no contents list.")?;
+    let mut opf_path = String::new();
+    walk_xml(&container, |ev| {
+        if let Xml::Tag(name, raw, false) = ev
+            && name.ends_with("rootfile")
+            && opf_path.is_empty()
+        {
+            opf_path = attr(raw, "full-path").unwrap_or("").to_string();
+        }
+    });
+    let opf = zip_text(&mut z, &opf_path).ok_or("This e-book has no contents list.")?;
+    let base = opf_path.rfind('/').map_or(String::new(), |i| opf_path[..=i].to_string());
+    let (mut title, mut author, mut field) = (String::new(), String::new(), 0u8);
+    let mut items: Vec<(String, String)> = Vec::new();
+    let mut spine: Vec<String> = Vec::new();
+    walk_xml(&opf, |ev| match ev {
+        Xml::Tag(name, raw, end) => {
+            let local = name.rsplit(':').next().unwrap_or(name);
+            match (local, end) {
+                ("title", false) if title.is_empty() => field = 1,
+                ("creator", false) if author.is_empty() => field = 2,
+                ("title" | "creator", true) => field = 0,
+                ("item", false) => {
+                    if let (Some(id), Some(href)) = (attr(raw, "id"), attr(raw, "href")) {
+                        items.push((id.to_string(), href.to_string()));
+                    }
+                }
+                ("itemref", false) => {
+                    if let Some(id) = attr(raw, "idref") {
+                        spine.push(id.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Xml::Text(t) => match field {
+            1 => title.push_str(t),
+            2 => author.push_str(t),
+            _ => {}
+        },
+    });
+    let mut out = Vec::new();
+    if !title.trim().is_empty() {
+        out.push(Block { kind: BlockKind::H1, text: title.trim().to_string() });
+    }
+    if !author.trim().is_empty() {
+        out.push(Block { kind: BlockKind::Quote, text: format!("by {}", author.trim()) });
+    }
+    let unpercent = |s: &str| {
+        let b = s.as_bytes();
+        let mut v = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%'
+                && i + 2 < b.len()
+                && let Ok(x) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""), 16)
+            {
+                v.push(x);
+                i += 3;
+            } else {
+                v.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8_lossy(&v).into_owned()
+    };
+    for id in spine {
+        if out.len() >= BLOCK_LIMIT {
+            break;
+        }
+        let Some(href) = items.iter().find(|(i, _)| *i == id).map(|(_, h)| h) else { continue };
+        let href = href.split('#').next().unwrap_or("");
+        // "../Text/ch1.xhtml" against the contents file's folder.
+        let mut parts: Vec<&str> = base.trim_end_matches('/').split('/').filter(|p| !p.is_empty()).collect();
+        let decoded = unpercent(href);
+        for seg in decoded.split('/') {
+            match seg {
+                ".." => {
+                    parts.pop();
+                }
+                "." | "" => {}
+                s => parts.push(s),
+            }
+        }
+        let Some(html) = zip_text(&mut z, &parts.join("/")) else { continue };
+        html_blocks(&html, &mut out);
+    }
+    if out.len() <= 2 {
+        return Err("This e-book has no text to show.".into());
+    }
     Ok(out)
 }
 

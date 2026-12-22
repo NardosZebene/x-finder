@@ -9,6 +9,7 @@ import { IconGrid } from "components/icon-grid.slint";
 import { ColumnView } from "components/column-view.slint";
 import { GalleryView } from "components/gallery.slint";
 import { PreviewPane, QuickLook } from "components/preview.slint";
+import { Shelf, ShelfDeleteDialog } from "components/shelf.slint";
 import { Sidebar } from "components/sidebar.slint";
 import { Toolbar } from "components/toolbar.slint";
 import { TabBar } from "components/tabs.slint";
@@ -51,6 +52,29 @@ export component MainWindow inherits Window {
             columns.scroll-to(row);
         } else {
             files.scroll-to(row);
+        }
+    }
+
+    // Where the Alt+T tag strip opens: just under the item (-1: centre it).
+    public pure function anchor-x(row: int) -> length {
+        if Bridge.view-mode == 1 { return grid.anchor-x(row); }
+        if Bridge.view-mode == 0 { return files.anchor-x(row); }
+        return -1px;
+    }
+    public pure function anchor-y(row: int) -> length {
+        if Bridge.view-mode == 1 { return grid.anchor-y(row); }
+        if Bridge.view-mode == 0 { return files.anchor-y(row); }
+        return -1px;
+    }
+
+    // Brings a selected file to the middle of the view (Show in folder).
+    public function center-row(row: int) {
+        if Bridge.view-mode == 1 {
+            grid.center-row(row);
+        } else if Bridge.view-mode == 0 {
+            files.center-row(row);
+        } else {
+            root.scroll-to-row(row);
         }
     }
 
@@ -101,6 +125,8 @@ export component MainWindow inherits Window {
             if Bridge.menu-open {
                 if e.text == Key.Escape {
                     Bridge.menu-close();
+                } else {
+                    Bridge.menu-key(e.text);
                 }
                 return accept;
             }
@@ -356,6 +382,17 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
+                                if Bridge.shelf-open && !Layout.narrow: Rectangle {
+                                    width: 1px;
+                                    background: Theme.border;
+                                }
+                                if Bridge.shelf-open && !Layout.narrow: Shelf {
+                                    width: 250px;
+                                }
+                                if Bridge.shelf-open && !Layout.narrow && Bridge.preview-pane && Bridge.layout == 0 && Bridge.view-mode <= 1 && !Bridge.at-computer: Rectangle {
+                                    width: 1px;
+                                    background: Theme.border;
+                                }
                                 // Drag the divider to resize the preview.
                                 if Bridge.preview-pane && !Layout.narrow && Bridge.layout == 0 && Bridge.view-mode <= 1 && !Bridge.at-computer: Splitter {
                                     target-width: Bridge.preview-pane-width;
@@ -373,7 +410,9 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
-                    StatusBar { }
+                    StatusBar {
+                        right-max: Bridge.preview-pane ? max(200px, Bridge.preview-pane-width - 20px) : 420px;
+                    }
                 }
             }
 
@@ -432,6 +471,12 @@ export component MainWindow inherits Window {
         if Bridge.settings-open && Bridge.shortcuts-open: ShortcutsDialog {
             width: parent.width;
             height: parent.height;
+        }
+
+        if Bridge.shelf-del-open: ShelfDeleteDialog {
+            width: parent.width;
+            height: parent.height;
+            closed => { fs.focus(); }
         }
 
         if Bridge.renaming: RenameDialog {

@@ -316,6 +316,71 @@ export component PreviewBody inherits Rectangle {
         }
     }
 
+    // A program's / shortcut's own icon, centred at icon size.
+    if !Bridge.pv-loading && Bridge.pv-kind == 8: Image {
+        property <length> side: min(min(160px, root.width * 0.6), Bridge.pv-image.width * 1phx);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: self.side;
+        height: self.side;
+        source: Bridge.pv-image;
+        image-fit: contain;
+    }
+
+    // Zip: the files inside, size on the right.
+    if !Bridge.pv-loading && Bridge.pv-kind == 9: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        files-list := ListView {
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+            property <int> page-serial: Bridge.pv-scroll-serial;
+            changed page-serial => {
+                self.content-y = max(min(0px, self.visible-height - self.content-height),
+                    min(0px, self.content-y - Bridge.pv-scroll-dir * (self.visible-height - 40px)));
+            }
+            width: parent.width;
+            height: parent.height;
+            for f[i] in Bridge.pv-files: Rectangle {
+                height: root.roomy ? 30px : 26px;
+                background: zr-ta.has-hover ? Theme.hover : transparent;
+                zr-ta := TouchArea { }
+                Image {
+                    x: 12px;
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    source: Icons.file(f.icon);
+                }
+                Text {
+                    x: 36px;
+                    width: parent.width - 36px - zr-size.width - 26px;
+                    height: parent.height;
+                    text: f.name;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    font-size: root.text-size;
+                    color: Theme.text;
+                }
+                zr-size := Text {
+                    x: parent.width - self.width - 16px;
+                    height: parent.height;
+                    text: f.size;
+                    vertical-alignment: center;
+                    font-size: root.text-size - 1px;
+                    color: Theme.text-tertiary;
+                }
+            }
+        }
+        SlimScroll {
+            x: parent.width - self.width - 2px;
+            y: 0px;
+            height: parent.height;
+            content-y <=> files-list.content-y;
+            content-height: files-list.content-height;
+            visible-height: files-list.visible-height;
+        }
+    }
+
     // No visual preview: large icon and a note
     if !Bridge.pv-loading && Bridge.pv-kind == 6: VerticalLayout {
         alignment: center;
@@ -341,7 +406,7 @@ export component PreviewBody inherits Rectangle {
         }
     }
 
-    if !Bridge.pv-loading && Bridge.pv-truncated && ((Bridge.pv-kind >= 2 && Bridge.pv-kind <= 4) || Bridge.pv-kind == 7): Rectangle {
+    if !Bridge.pv-loading && Bridge.pv-truncated && ((Bridge.pv-kind >= 2 && Bridge.pv-kind <= 4) || Bridge.pv-kind == 7 || Bridge.pv-kind == 9): Rectangle {
         x: parent.width - self.width - 10px;
         y: parent.height - self.height - 8px;
         width: trunc-text.preferred-width + 16px;
@@ -351,7 +416,7 @@ export component PreviewBody inherits Rectangle {
         drop-shadow-blur: 4px;
         drop-shadow-color: #00000030;
         trunc-text := Text {
-            text: "Preview shows the beginning only";
+            text: Bridge.pv-kind == 9 ? "First 3,000 files shown" : "Preview shows the beginning only";
             font-size: Theme.font-label;
             color: Theme.text-secondary;
         }
@@ -463,7 +528,7 @@ export component QuickLook inherits Rectangle {
                     padding-bottom: 8px;
                     spacing: 8px;
                     // Balances the buttons on the right so the name stays centred.
-                    Rectangle { width: open-btn.width + 38px; }
+                    Rectangle { width: open-btn.width + shelf-btn.width + 46px; }
                     Text {
                         horizontal-stretch: 1;
                         text: Bridge.preview-info.name;
@@ -472,6 +537,34 @@ export component QuickLook inherits Rectangle {
                         overflow: elide;
                         font-weight: 600;
                         color: Theme.text;
+                    }
+                    shelf-btn := Rectangle {
+                        width: shelf-row.preferred-width + 20px;
+                        border-radius: Theme.r-control;
+                        background: shelf-ta.pressed ? Theme.pressed : shelf-ta.has-hover ? Theme.hover : transparent;
+                        border-width: 1px;
+                        border-color: Bridge.preview-on-shelf ? Theme.accent : Theme.border;
+                        shelf-row := HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            Image {
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
+                                source: Icons.glyph(Bridge.preview-on-shelf ? "check" : "shelf");
+                                colorize: Bridge.preview-on-shelf ? Theme.accent : Theme.text;
+                            }
+                            Text {
+                                text: Bridge.preview-on-shelf ? "On Shelf" : "Add to Shelf";
+                                vertical-alignment: center;
+                                color: Bridge.preview-on-shelf ? Theme.accent : Theme.text;
+                                font-weight: 600;
+                                font-size: Theme.font-small;
+                            }
+                        }
+                        shelf-ta := TouchArea {
+                            clicked => { Bridge.shelf-toggle-current(); }
+                        }
                     }
                     open-btn := Rectangle {
                         width: open-label.preferred-width + 24px;

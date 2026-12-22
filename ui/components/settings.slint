@@ -4,6 +4,7 @@ import { Bridge } from "../bridge.slint";
 import { ScrollView } from "std-widgets.slint";
 import { FolderIcon } from "folder-icon.slint";
 import { ShortcutLine } from "shortcuts.slint";
+import { Icons } from "../icons.slint";
 
 component Segmented inherits Rectangle {
     in property <[string]> options;
@@ -125,277 +126,607 @@ component FolderChoice inherits Rectangle {
     }
 }
 
-// Settings page (gear button or Ctrl+,). Changes apply and save immediately.
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    height: 34px;
+    border-radius: 8px;
+    background: root.on ? Theme.accent : ta.has-hover ? Theme.hover : transparent;
+    Image {
+        x: 11px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: Icons.glyph(root.icon);
+        colorize: root.on ? #ffffff : Theme.text-secondary;
+    }
+    Text {
+        x: 38px;
+        height: parent.height;
+        text: root.label;
+        vertical-alignment: center;
+        color: root.on ? #ffffff : Theme.text;
+        font-weight: root.on ? 600 : 400;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A titled card holding setting rows.
+component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 8px;
+    Text {
+        text: "  " + root.title;
+        font-size: Theme.font-label;
+        font-weight: 650;
+        letter-spacing: 0.6px;
+        color: Theme.text-secondary;
+    }
+    Rectangle {
+        border-radius: 12px;
+        background: Theme.dark ? #ffffff08 : #00000005;
+        border-width: 1px;
+        border-color: Theme.border;
+        VerticalLayout {
+            @children
+        }
+    }
+}
+
+// One setting: label (+ hint) on the left, its control on the right.
+component Row inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> first;
+    if !root.first: Rectangle {
+        x: 14px;
+        y: 0px;
+        width: parent.width - 28px;
+        height: 1px;
+        background: Theme.border;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        spacing: 16px;
+        min-height: 52px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.label;
+                wrap: word-wrap;
+                color: Theme.text;
+            }
+            if root.hint != "": Text {
+                text: root.hint;
+                wrap: word-wrap;
+                font-size: Theme.font-label + 0.5px;
+                color: Theme.text-tertiary;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+    }
+}
+
+component SmallButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked();
+    width: lbl.preferred-width + 28px;
+    height: 30px;
+    border-radius: Theme.r-control + 1px;
+    background: root.primary ? (ta.pressed ? Theme.selection : Theme.accent) : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : Theme.field;
+    border-width: root.primary ? 0px : 1px;
+    border-color: Theme.border;
+    lbl := Text {
+        text: root.text;
+        font-size: Theme.font-small;
+        font-weight: root.primary ? 600 : 400;
+        color: root.primary ? #ffffff : Theme.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Settings (gear button or Ctrl+,): sections on the left, a search box,
+// rounded cards. Changes apply and save immediately.
 export component SettingsDialog inherits Rectangle {
     background: #00000066;
+    property <[string]> titles: ["General", "Appearance", "Sidebar & Tabs", "Preview", "Media", "Right-click", "Keyboard"];
+    property <[string]> leads: [
+        "How X Finder starts and works with Windows.",
+        "Theme, icons and list style.",
+        "What the sidebar shows, and how tabs behave.",
+        "What the preview pane and Quick Look show.",
+        "Videos, music and episodes.",
+        "Which menu appears when you right-click.",
+        "The global hotkey and keyboard shortcuts."];
+    property <[string]> icons: ["settings", "palette", "sidebar", "eye", "videos", "mouse", "keyboard"];
+    property <bool> searching: Bridge.settings-query != "";
+
+    pure function vis(page: int, words: string) -> bool {
+        return root.searching ? Bridge.settings-match(Bridge.settings-query, words) : Bridge.settings-page == page;
+    }
 
     TouchArea {
         clicked => { Bridge.settings-set("close", 0); }
     }
 
     Rectangle {
-        width: min(540px, parent.width - 48px);
-        height: min(720px, parent.height - 40px);
+        width: min(880px, parent.width - 48px);
+        height: min(640px, parent.height - 40px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        border-radius: Theme.r-panel;
+        border-radius: 14px;
         background: Theme.window;
         border-width: 1px;
         border-color: Theme.menu-border;
-        drop-shadow-blur: 30px;
-        drop-shadow-color: #00000070;
+        drop-shadow-blur: 34px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000080;
         clip: true;
 
         TouchArea { }
 
-        VerticalLayout {
-            padding: 24px;
-            padding-bottom: 18px;
-            spacing: 14px;
-
-            Text {
-                text: "Settings";
-                font-size: 20px;
-                font-weight: 650;
-                color: Theme.text;
-            }
-
-          Rectangle {
-              vertical-stretch: 1;
-              body-scroll := ScrollView {
-                            width: parent.width;
+        HorizontalLayout {
+            // ---- left: sections ----
+            Rectangle {
+                width: 214px;
+                background: Theme.dark ? #191919 : #f4f4f6;
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    background: Theme.border;
+                }
+                VerticalLayout {
+                    padding: 14px;
+                    padding-top: 20px;
+                    spacing: 3px;
+                    Text {
+                        text: "  Settings";
+                        font-size: 19px;
+                        font-weight: 650;
+                        color: Theme.text;
+                    }
+                    Rectangle { height: 10px; }
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 8px;
+                        background: Theme.field;
+                        border-width: search.has-focus ? 2px : 0px;
+                        border-color: Theme.focus-ring;
+                        Image {
+                            x: 10px;
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            source: Icons.glyph("search");
+                            colorize: Theme.text-tertiary;
+                        }
+                        if search.text == "": Text {
+                            x: 32px;
                             height: parent.height;
-                            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-                            content-width: self.visible-width;
-                content-height: body.preferred-height;
-                body := VerticalLayout {
-                width: parent.width;
-                padding-left: 3px;
-                padding-right: 26px;
-                spacing: 18px;
-
-                Section {
-                    title: "Appearance";
-                    Segmented {
-                        options: ["System", "Light", "Dark"];
-                        value: Bridge.set-appearance;
-                        changed-to(i) => { Bridge.settings-set("appearance", i); }
-                    }
-                }
-
-                Section {
-                    title: "Right-click menu";
-                    hint: "The app menu is fast and follows the dark theme; its “More Options…” shows the full Windows menu. Hold Shift while right-clicking to get the other one.";
-                    Segmented {
-                        options: ["App menu", "Windows menu"];
-                        value: Bridge.set-menu-style;
-                        changed-to(i) => { Bridge.settings-set("menu", i); }
-                    }
-                }
-
-                Section {
-                    title: "File icons";
-                    hint: "Windows icons show each file's real icon (app icons for .exe, your video player's icon for .mp4).";
-                    Segmented {
-                        options: ["Windows icons", "Finder-style icons"];
-                        value: Bridge.set-icon-style;
-                        changed-to(i) => { Bridge.settings-set("icons", i); }
-                    }
-                }
-
-                Section {
-                    title: "Folder icons";
-                    hint: "Folders tagged with a colour take that colour in every style.";
-                    HorizontalLayout {
-                        spacing: 6px;
-                        for f[i] in ["Finder", "Windows", "GNOME", "Ubuntu", "KDE", "Mint"]: FolderChoice {
-                            horizontal-stretch: 1;
-                            style: i;
-                            label: f;
-                            chosen: Bridge.set-folder-style == i;
-                            picked => { Bridge.settings-set("folder-style", i); }
+                            text: "Search settings";
+                            vertical-alignment: center;
+                            color: Theme.text-tertiary;
+                        }
+                        search := TextInput {
+                            x: 32px;
+                            width: parent.width - 40px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            single-line: true;
+                            color: Theme.text;
+                            text: Bridge.settings-query;
+                            edited => { Bridge.settings-query = self.text; }
                         }
                     }
-                    ToggleRow {
-                        label: "Show what's inside folders (Icons and Gallery view)";
-                        on: Bridge.set-folder-previews;
-                        toggled => { Bridge.settings-set("folder-previews", Bridge.set-folder-previews ? 0 : 1); }
+                    Rectangle { height: 10px; }
+                    for t[i] in root.titles: NavItem {
+                        icon: root.icons[i];
+                        label: t;
+                        on: !root.searching && Bridge.settings-page == i;
+                        clicked => {
+                            Bridge.settings-query = "";
+                            Bridge.settings-page = i;
+                            body-scroll.viewport-y = 0px;
+                        }
                     }
-                }
-
-                Section {
-                    title: "Open folders as";
-                    Segmented {
-                        options: ["List", "Icons", "Columns", "Gallery"];
-                        value: Bridge.set-start-view;
-                        changed-to(i) => { Bridge.settings-set("start-view", i); }
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: 12px;
-                    ToggleRow {
-                        label: "Show Recents in the sidebar";
-                        on: Bridge.set-show-recents;
-                        toggled => { Bridge.settings-set("recents", Bridge.set-show-recents ? 0 : 1); }
-                    }
-                    ToggleRow {
-                        label: "Show Recycle Bin in the sidebar";
-                        on: Bridge.set-show-trash;
-                        toggled => { Bridge.settings-set("trash", Bridge.set-show-trash ? 0 : 1); }
-                    }
-                    ToggleRow {
-                        label: "Use as the default file explorer (opening folders from other apps)";
-                        on: Bridge.set-default-explorer;
-                        toggled => { Bridge.settings-set("default-explorer", Bridge.set-default-explorer ? 0 : 1); }
-                    }
-                    ToggleRow {
-                        label: "Shortcut on the Desktop and in the Start menu";
-                        on: Bridge.set-app-shortcuts;
-                        toggled => { Bridge.settings-set("app-shortcuts", Bridge.set-app-shortcuts ? 0 : 1); }
-                    }
-                    ToggleRow {
-                        label: "Alternating row colours in lists";
-                        on: Bridge.set-striped-rows;
-                        toggled => { Bridge.settings-set("striped-rows", Bridge.set-striped-rows ? 0 : 1); }
-                    }
-                    ToggleRow {
-                        label: "Remember open tabs after closing";
-                        on: Bridge.set-restore-tabs;
-                        toggled => { Bridge.settings-set("restore-tabs", Bridge.set-restore-tabs ? 0 : 1); }
-                    }
-                    ToggleRow {
-                        label: "Show hidden files";
-                        on: Bridge.show-hidden;
-                        toggled => { Bridge.settings-set("hidden", Bridge.show-hidden ? 0 : 1); }
-                    }
-                    ToggleRow {
-                        label: "Column view shows the full path from the drive";
-                        on: Bridge.columns-absolute;
-                        toggled => { Bridge.settings-set("columns-full", Bridge.columns-absolute ? 0 : 1); }
-                    }
-                }
-
-                Section {
-                    title: "Keyboard shortcuts";
-                    ShortcutLine {
-                        id: "open";
-                        title: "Open X Finder from anywhere";
-                        key: Bridge.open-key;
-                        custom: Bridge.open-key != "";
-                    }
+                    Rectangle { vertical-stretch: 1; }
                     Text {
-                        text: "Instant, like Win+E: X Finder then waits in the background from sign-in, and closing the window keeps it there (Quit X Finder in the command palette really quits). Any key with Ctrl or Alt, e.g. Ctrl+Alt+E or Ctrl+Alt+Space.";
-                        wrap: word-wrap;
+                        text: "  X Finder 1.4\n  Developed by Nardos Zebene";
                         font-size: Theme.font-label;
                         color: Theme.text-tertiary;
                     }
-                    HorizontalLayout {
-                        alignment: start;
-                        Rectangle {
-                            width: keys-open-label.preferred-width + 24px;
-                            height: 30px;
-                            border-radius: Theme.r-control;
-                            background: keys-open-ta.pressed ? Theme.pressed : keys-open-ta.has-hover ? Theme.hover : Theme.field;
-                            keys-open-label := Text {
-                                text: "Customize shortcuts…";
-                                font-size: Theme.font-small;
-                                color: Theme.text;
-                            }
-                            keys-open-ta := TouchArea {
-                                clicked => { Bridge.shortcuts-open = true; }
-                            }
-                        }
-                    }
-                }
-
-                }
-              }
-    SlimScroll {
-        x: parent.width - self.width - 1px;
-        y: 0px;
-        height: parent.height;
-        content-y <=> body-scroll.content-y;
-        content-height: body-scroll.content-height;
-        visible-height: body-scroll.visible-height;
-    }
-          }
-
-            HorizontalLayout {
-                spacing: 10px;
-                Rectangle {
-                    width: reset-label.preferred-width + 24px;
-                    height: 30px;
-                    border-radius: Theme.r-control;
-                    background: reset-ta.pressed ? Theme.pressed : Theme.field;
-                    reset-label := Text {
-                        text: "Reset sidebar";
-                        font-size: Theme.font-small;
-                        color: Theme.text;
-                    }
-                    reset-ta := TouchArea {
-                        clicked => { Bridge.settings-set("reset-favorites", 1); }
-                    }
-                }
-                Rectangle {
-                    width: tags-label.preferred-width + 24px;
-                    height: 30px;
-                    border-radius: Theme.r-control;
-                    background: tags-ta.pressed ? Theme.pressed : Theme.field;
-                    tags-label := Text {
-                        text: "Reset tag names";
-                        font-size: Theme.font-small;
-                        color: Theme.text;
-                    }
-                    tags-ta := TouchArea {
-                        clicked => { Bridge.settings-set("reset-tags", 1); }
-                    }
-                }
-                Rectangle {
-                    width: help-label.preferred-width + 24px;
-                    height: 30px;
-                    border-radius: Theme.r-control;
-                    background: help-ta.pressed ? Theme.pressed : Theme.field;
-                    help-label := Text {
-                        text: "Help";
-                        font-size: Theme.font-small;
-                        color: Theme.text;
-                    }
-                    help-ta := TouchArea {
-                        clicked => {
-                            Bridge.settings-set("close", 0);
-                            Bridge.help-open = true;
-                        }
-                    }
-                }
-                Text {
-                    horizontal-stretch: 1;
-                    text: "Saved automatically";
-                    vertical-alignment: center;
-                    font-size: Theme.font-label;
-                    color: Theme.text-tertiary;
-                }
-                Rectangle {
-                    width: done-label.preferred-width + 32px;
-                    height: 30px;
-                    border-radius: Theme.r-control;
-                    background: done-ta.pressed ? Theme.selection : Theme.accent;
-                    done-label := Text {
-                        text: "Done";
-                        font-size: Theme.font-small;
-                        font-weight: 600;
-                        color: #ffffff;
-                    }
-                    done-ta := TouchArea {
-                        clicked => { Bridge.settings-set("close", 0); }
-                    }
                 }
             }
-            Text {
-                text: "X Finder 1.3  ·  Developed by Nardos Zebene";
-                horizontal-alignment: center;
-                font-size: Theme.font-label;
-                color: Theme.text-tertiary;
+
+            // ---- right: the section's cards ----
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Rectangle {
+                    vertical-stretch: 1;
+                    body-scroll := ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                        content-width: self.visible-width;
+                        content-height: body.preferred-height;
+                        body := VerticalLayout {
+                            width: parent.width;
+                            padding: 26px;
+                            padding-right: 30px;
+                            spacing: 20px;
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: root.searching ? "Results for “" + Bridge.settings-query + "”" : root.titles[Bridge.settings-page];
+                                    font-size: 21px;
+                                    font-weight: 650;
+                                    color: Theme.text;
+                                }
+                                Text {
+                                    text: root.searching ? "Matching settings from every section." : root.leads[Bridge.settings-page];
+                                    color: Theme.text-secondary;
+                                }
+                            }
+
+                            // ===== General =====
+                            if root.vis(0, "default file explorer win+e shortcut desktop start menu"): Group {
+                                title: "STARTUP";
+                                if root.vis(0, "default file explorer win+e show in folder"): Row {
+                                    first: true;
+                                    label: "Use as the default file explorer";
+                                    hint: "Folders opened from other apps (Win+E, Downloads, “Show in folder”) open here.";
+                                    Toggle {
+                                        on: Bridge.set-default-explorer;
+                                        toggled => { Bridge.settings-set("default-explorer", Bridge.set-default-explorer ? 0 : 1); }
+                                    }
+                                }
+                                if root.vis(0, "shortcut on the desktop and in the start menu"): Row {
+                                    label: "Shortcut on the Desktop and in the Start menu";
+                                    Toggle {
+                                        on: Bridge.set-app-shortcuts;
+                                        toggled => { Bridge.settings-set("app-shortcuts", Bridge.set-app-shortcuts ? 0 : 1); }
+                                    }
+                                }
+                            }
+                            if root.vis(0, "open folders as list icons columns gallery hidden files column view full path"): Group {
+                                title: "FOLDERS";
+                                if root.vis(0, "open folders as list icons columns gallery view"): Row {
+                                    first: true;
+                                    label: "Open folders as";
+                                    Segmented {
+                                        width: 280px;
+                                        options: ["List", "Icons", "Columns", "Gallery"];
+                                        value: Bridge.set-start-view;
+                                        changed-to(i) => { Bridge.settings-set("start-view", i); }
+                                    }
+                                }
+                                if root.vis(0, "show hidden files"): Row {
+                                    label: "Show hidden files";
+                                    Toggle {
+                                        on: Bridge.show-hidden;
+                                        toggled => { Bridge.settings-set("hidden", Bridge.show-hidden ? 0 : 1); }
+                                    }
+                                }
+                                if root.vis(0, "column view shows the full path from the drive"): Row {
+                                    label: "Column view shows the full path from the drive";
+                                    Toggle {
+                                        on: Bridge.columns-absolute;
+                                        toggled => { Bridge.settings-set("columns-full", Bridge.columns-absolute ? 0 : 1); }
+                                    }
+                                }
+                            }
+
+                            // ===== Appearance =====
+                            if root.vis(1, "appearance theme dark light system alternating row colours stripes"): Group {
+                                title: "THEME";
+                                if root.vis(1, "appearance theme dark light system"): Row {
+                                    first: true;
+                                    label: "Appearance";
+                                    Segmented {
+                                        width: 220px;
+                                        options: ["System", "Light", "Dark"];
+                                        value: Bridge.set-appearance;
+                                        changed-to(i) => { Bridge.settings-set("appearance", i); }
+                                    }
+                                }
+                                if root.vis(1, "alternating row colours in lists stripes"): Row {
+                                    label: "Alternating row colours in lists";
+                                    Toggle {
+                                        on: Bridge.set-striped-rows;
+                                        toggled => { Bridge.settings-set("striped-rows", Bridge.set-striped-rows ? 0 : 1); }
+                                    }
+                                }
+                            }
+                            if root.vis(1, "file icons windows finder folder icons style show what's inside folders"): Group {
+                                title: "ICONS";
+                                if root.vis(1, "file icons windows finder-style"): Row {
+                                    first: true;
+                                    label: "File icons";
+                                    hint: "Windows icons show each file's real icon (app icons, your player's icon for videos).";
+                                    Segmented {
+                                        width: 240px;
+                                        options: ["Windows", "Finder-style"];
+                                        value: Bridge.set-icon-style;
+                                        changed-to(i) => { Bridge.settings-set("icons", i); }
+                                    }
+                                }
+                                if root.vis(1, "folder icons style finder windows gnome ubuntu kde mint"): Rectangle {
+                                    Rectangle {
+                                        x: 14px;
+                                        y: 0px;
+                                        width: parent.width - 28px;
+                                        height: 1px;
+                                        background: Theme.border;
+                                    }
+                                    VerticalLayout {
+                                        padding: 14px;
+                                        spacing: 10px;
+                                        Text {
+                                            text: "Folder icons";
+                                            color: Theme.text;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            for f[i] in ["Finder", "Windows", "GNOME", "Ubuntu", "KDE", "Mint"]: FolderChoice {
+                                                horizontal-stretch: 1;
+                                                style: i;
+                                                label: f;
+                                                chosen: Bridge.set-folder-style == i;
+                                                picked => { Bridge.settings-set("folder-style", i); }
+                                            }
+                                        }
+                                    }
+                                }
+                                if root.vis(1, "show what's inside folders icons gallery view"): Row {
+                                    label: "Show what's inside folders";
+                                    hint: "In Icons and Gallery view.";
+                                    Toggle {
+                                        on: Bridge.set-folder-previews;
+                                        toggled => { Bridge.settings-set("folder-previews", Bridge.set-folder-previews ? 0 : 1); }
+                                    }
+                                }
+                            }
+
+                            // ===== Sidebar & Tabs =====
+                            if root.vis(2, "show recents recycle bin sidebar reset sidebar tag names"): Group {
+                                title: "SIDEBAR";
+                                if root.vis(2, "show recents in the sidebar"): Row {
+                                    first: true;
+                                    label: "Show Recents";
+                                    Toggle {
+                                        on: Bridge.set-show-recents;
+                                        toggled => { Bridge.settings-set("recents", Bridge.set-show-recents ? 0 : 1); }
+                                    }
+                                }
+                                if root.vis(2, "show recycle bin in the sidebar trash"): Row {
+                                    label: "Show Recycle Bin";
+                                    Toggle {
+                                        on: Bridge.set-show-trash;
+                                        toggled => { Bridge.settings-set("trash", Bridge.set-show-trash ? 0 : 1); }
+                                    }
+                                }
+                                if root.vis(2, "reset sidebar default places favorites"): Row {
+                                    label: "Reset sidebar";
+                                    hint: "Puts the default places back.";
+                                    SmallButton {
+                                        text: "Reset";
+                                        clicked => { Bridge.settings-set("reset-favorites", 1); }
+                                    }
+                                }
+                                if root.vis(2, "reset tag names work orange yellow"): Row {
+                                    label: "Reset tag names";
+                                    hint: "Work, Orange, Yellow, Green, Blue, Purple, Gray.";
+                                    SmallButton {
+                                        text: "Reset";
+                                        clicked => { Bridge.settings-set("reset-tags", 1); }
+                                    }
+                                }
+                            }
+                            if root.vis(2, "remember open tabs after closing show in folder reuses one tab"): Group {
+                                title: "TABS";
+                                if root.vis(2, "remember open tabs after closing restore"): Row {
+                                    first: true;
+                                    label: "Remember open tabs after closing";
+                                    hint: "Reopens the same tabs next time.";
+                                    Toggle {
+                                        on: Bridge.set-restore-tabs;
+                                        toggled => { Bridge.settings-set("restore-tabs", Bridge.set-restore-tabs ? 0 : 1); }
+                                    }
+                                }
+                                if root.vis(2, "show in folder from other apps reuses one tab"): Row {
+                                    label: "“Show in folder” from other apps reuses one tab";
+                                    hint: "Instead of opening a new tab every time.";
+                                    Toggle {
+                                        on: Bridge.set-reveal-one-tab;
+                                        toggled => { Bridge.settings-set("reveal-one-tab", Bridge.set-reveal-one-tab ? 0 : 1); }
+                                    }
+                                }
+                            }
+
+                            // ===== Preview =====
+                            if root.vis(3, "web pages html htm edge page text code preview"): Group {
+                                title: "WEB PAGES (.HTML)";
+                                Row {
+                                    first: true;
+                                    label: "Show HTML files as";
+                                    hint: "Page: a picture of the real page made by Microsoft Edge (looks like the browser). Text: just the words. Code: the source.";
+                                    Segmented {
+                                        width: 250px;
+                                        options: ["Page (Edge)", "Text", "Code"];
+                                        value: Bridge.set-html-mode;
+                                        changed-to(i) => { Bridge.settings-set("html-mode", i); }
+                                    }
+                                }
+                            }
+                            if root.vis(3, "zip files list programs shortcuts icon epub books"): Group {
+                                title: "OTHER FILES";
+                                if root.vis(3, "zip files list the files inside archive"): Row {
+                                    first: true;
+                                    label: "Zip files: list the files inside";
+                                    Toggle {
+                                        on: Bridge.set-zip-list;
+                                        toggled => { Bridge.settings-set("zip-list", Bridge.set-zip-list ? 0 : 1); }
+                                    }
+                                }
+                                if root.vis(3, "programs and shortcuts show the app's large icon exe lnk"): Row {
+                                    label: "Programs and shortcuts: show the app's large icon";
+                                    Toggle {
+                                        on: Bridge.set-program-icons;
+                                        toggled => { Bridge.settings-set("program-icons", Bridge.set-program-icons ? 0 : 1); }
+                                    }
+                                }
+                                if root.vis(3, "show epub books as text e-book"): Row {
+                                    label: "Show EPUB books as text";
+                                    Toggle {
+                                        on: Bridge.set-epub-text;
+                                        toggled => { Bridge.settings-set("epub-text", Bridge.set-epub-text ? 0 : 1); }
+                                    }
+                                }
+                            }
+
+                            // ===== Media =====
+                            if root.vis(4, "remember the last watched episode vlc potplayer video"): Group {
+                                title: "EPISODES";
+                                Row {
+                                    first: true;
+                                    label: "Remember the last watched episode in each folder";
+                                    hint: "Reads VLC and PotPlayer history; shown in the status bar.";
+                                    Toggle {
+                                        on: Bridge.set-remember-episode;
+                                        toggled => { Bridge.settings-set("remember-episode", Bridge.set-remember-episode ? 0 : 1); }
+                                    }
+                                }
+                            }
+
+                            // ===== Right-click =====
+                            if root.vis(5, "right-click menu app menu windows menu context"): Group {
+                                title: "MENU";
+                                Row {
+                                    first: true;
+                                    label: "Right-click menu";
+                                    hint: "The app menu is fast and follows the theme; its “More Options…” shows the Windows menu. Hold Shift while right-clicking to get the other one.";
+                                    Segmented {
+                                        width: 240px;
+                                        options: ["App menu", "Windows menu"];
+                                        value: Bridge.set-menu-style;
+                                        changed-to(i) => { Bridge.settings-set("menu", i); }
+                                    }
+                                }
+                            }
+
+                            // ===== Keyboard =====
+                            if root.vis(6, "open x finder from anywhere global hotkey keyboard shortcut"): Group {
+                                title: "GLOBAL HOTKEY";
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 8px;
+                                    ShortcutLine {
+                                        id: "open";
+                                        title: "Open X Finder from anywhere";
+                                        key: Bridge.open-key;
+                                        custom: Bridge.open-key != "";
+                                    }
+                                    Text {
+                                        text: "Instant, like Win+E: X Finder then waits in the background from sign-in, and closing the window keeps it there (Quit X Finder in the command palette really quits). Any key with Ctrl or Alt, e.g. Ctrl+Alt+E or Ctrl+Alt+Space.";
+                                        wrap: word-wrap;
+                                        font-size: Theme.font-label + 0.5px;
+                                        color: Theme.text-tertiary;
+                                    }
+                                }
+                            }
+                            if root.vis(6, "all keyboard shortcuts customize change keys"): Group {
+                                title: "SHORTCUTS";
+                                Row {
+                                    first: true;
+                                    label: "All keyboard shortcuts";
+                                    hint: "See and change every shortcut.";
+                                    SmallButton {
+                                        text: "Customize…";
+                                        clicked => { Bridge.shortcuts-open = true; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SlimScroll {
+                        x: parent.width - self.width - 2px;
+                        y: 0px;
+                        height: parent.height;
+                        content-y <=> body-scroll.content-y;
+                        content-height: body-scroll.content-height;
+                        visible-height: body-scroll.visible-height;
+                    }
+                }
+
+                // ---- footer ----
+                Rectangle {
+                    height: 56px;
+                    Rectangle {
+                        height: 1px;
+                        y: 0px;
+                        background: Theme.border;
+                    }
+                    HorizontalLayout {
+                        padding-left: 26px;
+                        padding-right: 20px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 13px;
+                                    height: 13px;
+                                    source: Icons.glyph("check");
+                                    colorize: Theme.text-tertiary;
+                                }
+                            }
+                            Text {
+                                text: "Saved automatically";
+                                vertical-alignment: center;
+                                font-size: Theme.font-small;
+                                color: Theme.text-tertiary;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            SmallButton {
+                                text: "Help";
+                                clicked => {
+                                    Bridge.settings-set("close", 0);
+                                    Bridge.help-open = true;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            SmallButton {
+                                text: "Done";
+                                primary: true;
+                                clicked => { Bridge.settings-set("close", 0); }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

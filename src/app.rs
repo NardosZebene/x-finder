@@ -33,6 +33,10 @@ mod menu;
 mod places;
 mod shortcuts;
 mod undo;
+mod shelf;
+mod tabs;
+#[cfg(windows)]
+pub(crate) mod shell_window;
 use places::build_places;
 pub mod selftest;
 pub use actions::external_drop;
@@ -115,6 +119,8 @@ struct Preview {
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     /// Selection when a Ctrl+drag-select box started (the box flips items on top of it).
+    /// Wanted as a shell window (X Finder is the default explorer).
+    static SHELL_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BAND_BASE: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
     /// Files opened since the palette last looked (added to its recent files).
     static OPENED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
@@ -159,6 +165,10 @@ struct Tab {
     /// "full path from drive" setting is on.
     col_root: Location,
     preview: Option<Preview>,
+    /// Pinned: small, kept first in the tab bar.
+    pinned: bool,
+    /// Coloured tab group it is in (0 = none).
+    group: u32,
 }
 
 struct Place {
@@ -170,6 +180,8 @@ struct Place {
     favorite: bool,
     /// Colour tag shown by this entry (Tags section), or -1.
     tag: i32,
+    /// The Shelf entry (opens the shelf panel).
+    shelf: bool,
 }
 
 pub struct App {
@@ -265,6 +277,25 @@ pub struct App {
     /// Takes over Explorer windows other apps open while X Finder is the
     /// default file explorer.
     catcher: Option<finder_rs::core::explorer_catch::Catcher>,
+    /// The shelf panel is shown.
+    shelf_open: bool,
+    /// Shelf folder open in the shelf panel.
+    shelf_folder: Option<usize>,
+    /// Shelf 🗑 waiting for its popup: the files, and the shelf folder whose
+    /// 🗑 it was.
+    shelf_del: (Vec<String>, Option<usize>),
+    /// Coloured tab groups in the tab bar.
+    live_groups: Vec<tabs::LiveGroup>,
+    next_group: u32,
+    /// The tab "Show in folder" from other apps reuses.
+    reveal_tab: Option<u64>,
+    /// "Last watched" for the folder shown: (that folder, the file).
+    episode: Option<(PathBuf, finder_rs::core::episodes::Watched)>,
+    /// Fingerprint of the players' memory files (see episodes::stamp).
+    episode_stamp: u64,
+    episode_ticks: u32,
+    /// Files the players' window titles showed at the last look.
+    episode_playing: Vec<String>,
     /// A press on an already-selected item: (row, ctrl). Applied on release
     /// unless the press turned into a drag.
     pending_click: Option<(usize, bool)>,
@@ -283,17 +314,15 @@ pub fn restore_window(ui: &MainWindow) {
     } else if s.window_w >= 400.0 && s.window_h >= 300.0 {
         ui.window().set_size(slint::LogicalSize::new(s.window_w, s.window_h));
     }
-    if s.window_x != i32::MIN && sys::point_on_screen(s.window_x + 40, s.window_y + 20) {
+    // (-8,-8) is where Windows puts a maximized window: not a real place.
+    let real_pos = s.window_x != i32::MIN && !(s.window_x < -2 && s.window_y < -2);
+    if real_pos && sys::point_on_screen(s.window_x + 40, s.window_y + 20) {
         ui.window().set_position(slint::PhysicalPosition::new(s.window_x, s.window_y));
     }
     if s.window_maximized {
-        // The native window exists once the event loop runs.
-        let weak = ui.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(1), move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.window().set_maximized(true);
-            }
-        });
+        // Before the native window exists, so it is created maximized: no
+        // small window in the corner, no white flash while it grows.
+        ui.window().set_maximized(true);
     }
 }
 
@@ -314,6 +343,9 @@ pub fn remember_window(window: &slint::Window) {
             a.settings.window_pw = px.width;
             a.settings.window_ph = px.height;
             let pos = window.position();
+            if pos.x < -2 && pos.y < -2 {
+                return; // still the maximized spot, mid-change
+            }
             a.settings.window_x = pos.x;
             a.settings.window_y = pos.y;
         }
@@ -336,7 +368,17 @@ pub fn window_changed(window: &slint::Window) {
 }
 
 pub fn install(ui: &MainWindow, start: Location, select: Option<String>) {
-    let settings = Settings::load();
+    let mut settings = Settings::load();
+    settings.apply_preview();
+    // "Last watched": the players' memories as they are now, plus files
+    // opened in X Finder before this log existed.
+    if settings.remember_episode {
+        let old: Vec<(String, u64)> = settings.last_opened.iter().map(|(k, (n, t))| (format!("{k}\\{n}"), *t)).collect();
+        for (p, t) in old {
+            settings.watch_log.entry(p.to_lowercase()).or_insert((p, t, None));
+        }
+        finder_rs::core::episodes::observe(&mut settings.watch_log);
+    }
     let app = App {
         ui: ui.as_weak(),
         tabs: Vec::new(),
@@ -402,6 +444,16 @@ pub fn install(ui: &MainWindow, start: Location, select: Option<String>) {
         cmd_run: None,
         toast_action: None,
         catcher: None,
+        shelf_open: false,
+        shelf_folder: None,
+        shelf_del: (Vec::new(), None),
+        live_groups: Vec::new(),
+        next_group: 0,
+        reveal_tab: None,
+        episode: None,
+        episode_stamp: 0,
+        episode_ticks: 0,
+        episode_playing: Vec::new(),
         pending_click: None,
         cmd_serial: 0,
     };
@@ -448,12 +500,15 @@ pub fn install(ui: &MainWindow, start: Location, select: Option<String>) {
         app.enter_location();
         // "Remember tabs": reopen last session's tabs, unless a folder was
         // passed on the command line (or this is a test run).
-        if app.settings.restore_tabs
-            && std::env::args().nth(1).is_none()
-            && std::env::var_os("FINDER_SNAPSHOT").is_none()
+        if std::env::var_os("FINDER_SNAPSHOT").is_none()
             && let Some(last) = app.settings.last_tabs.clone()
         {
-            app.open_tabs(&last);
+            if app.settings.restore_tabs && std::env::args().nth(1).is_none() {
+                app.open_tabs(&last);
+            } else {
+                // Pinned is pinned: those come back either way.
+                app.restore_pinned(&last);
+            }
         }
         let view = ViewMode::from_index(app.settings.start_view);
         if view != ViewMode::List {
@@ -465,6 +520,13 @@ pub fn install(ui: &MainWindow, start: Location, select: Option<String>) {
         app.settings.launches = app.settings.launches.saturating_add(1);
         app.save_settings();
     });
+    // "Last watched": notice players' memories changing (PotPlayer writes
+    // when it closes).
+    let episodes_timer = slint::Timer::default();
+    episodes_timer.start(slint::TimerMode::Repeated, Duration::from_secs(2), || {
+        with_app(|a| a.poll_episodes());
+    });
+    std::mem::forget(episodes_timer);
     // Asked a moment after start-up, never in the middle of opening.
     slint::Timer::single_shot(Duration::from_secs(3), || {
         with_app(|a| a.maybe_ask_default_explorer());
@@ -533,6 +595,7 @@ fn wire(ui: &MainWindow) {
     b.on_menu_pick(|id| {
         with_app(|a| a.menu_pick(&id));
     });
+    b.on_menu_key(|t| with_app(|a| a.menu_key(&t)).unwrap_or(false));
     b.on_menu_close(|| {
         with_app(|a| a.menu_close());
     });
@@ -569,6 +632,10 @@ fn wire(ui: &MainWindow) {
     });
     b.on_header_context(|x, y| {
         with_app(|a| a.open_header_menu(x, y));
+    });
+    b.on_settings_match(|query, words| {
+        let q = query.trim().to_lowercase();
+        q.split_whitespace().all(|w| words.to_lowercase().contains(w))
     });
     b.on_settings_set(|key, value| {
         with_app(|a| a.settings_set(&key, value));
@@ -624,6 +691,9 @@ fn wire(ui: &MainWindow) {
                 let ok = target.is_some_and(|p| p.favorite || p.loc == Some(Location::Recent));
                 return ok && from != i as usize;
             }
+            if a.places.get(i as usize).is_some_and(|p| p.shelf) {
+                return a.can_drop_shelf(&data);
+            }
             // Dropping on the Recycle Bin moves items there.
             if a.places.get(i as usize).is_some_and(|p| p.loc == Some(Location::Trash)) {
                 return data.file_paths().map(|mut p| p.next().is_some()).unwrap_or(false);
@@ -631,6 +701,50 @@ fn wire(ui: &MainWindow) {
             a.can_drop_to(a.drop_target(kind), &data)
         })
         .unwrap_or(false)
+    });
+    b.on_shelf_remove(|i| {
+        with_app(|a| a.shelf_remove(i));
+    });
+    b.on_shelf_reveal(|i| {
+        with_app(|a| a.shelf_reveal(i));
+    });
+    b.on_shelf_open_item(|i| {
+        with_app(|a| a.shelf_open_item(i));
+    });
+    b.on_shelf_enter(|k| {
+        with_app(|a| a.shelf_enter(k));
+    });
+    b.on_shelf_back(|| {
+        with_app(|a| a.shelf_back());
+    });
+    b.on_shelf_new_group(|| {
+        with_app(|a| a.shelf_new_group());
+    });
+    b.on_shelf_rename(|i, name| {
+        with_app(|a| a.shelf_rename(i, &name));
+    });
+    b.on_shelf_drag(|i| with_app(|a| a.shelf_drag(i)).unwrap_or_default());
+    b.on_can_drop_shelf_at(|i, data| with_app(|a| a.can_drop_shelf_at(i, &data)).unwrap_or(false));
+    b.on_drop_shelf_at(|i, data| {
+        with_app(|a| a.drop_shelf_at(i, &data));
+    });
+    b.on_shelf_copy(|mv| {
+        with_app(|a| a.shelf_copy(mv));
+    });
+    b.on_shelf_toggle_current(|| {
+        with_app(|a| a.shelf_toggle_current());
+    });
+    b.on_shelf_clear(|| {
+        with_app(|a| a.shelf_clear());
+    });
+    b.on_shelf_delete_ask(|i| {
+        with_app(|a| a.shelf_delete_ask(i));
+    });
+    b.on_shelf_delete(|i, perm| {
+        with_app(|a| a.shelf_delete(i, perm));
+    });
+    b.on_shelf_close(|| {
+        with_app(|a| a.shelf_hide());
     });
     b.on_drop_place(|i, data| {
         with_app(|a| {
@@ -643,6 +757,10 @@ fn wire(ui: &MainWindow) {
                     i as usize
                 };
                 a.move_favorite(from, to);
+                return;
+            }
+            if a.places.get(i as usize).is_some_and(|p| p.shelf) {
+                a.drop_shelf(&data);
                 return;
             }
             if a.places.get(i as usize).is_some_and(|p| p.loc == Some(Location::Trash)) {
@@ -716,6 +834,15 @@ fn wire(ui: &MainWindow) {
     b.on_tab_context(|i, x, y| {
         with_app(|a| a.open_tab_menu(i as usize, x, y));
     });
+    b.on_group_clicked(|g| {
+        with_app(|a| a.toggle_group(g.max(0) as u32));
+    });
+    b.on_group_context(|g, x, y| {
+        with_app(|a| a.open_group_menu(g.max(0) as u32, x, y));
+    });
+    b.on_tab_list(|x, y| {
+        with_app(|a| a.open_tab_list(x, y));
+    });
     b.on_tab_closed(|i| {
         with_app(|a| a.close_tab(i as usize));
     });
@@ -746,6 +873,9 @@ fn wire(ui: &MainWindow) {
     b.on_palette_history(|older| with_app(|a| a.palette_history(older)).unwrap_or(false));
     b.on_palette_run(|i| {
         with_app(|a| a.palette_run(i.max(0) as usize));
+    });
+    b.on_palette_complete(|i| {
+        with_app(|a| a.palette_complete(i.max(0) as usize));
     });
     b.on_palette_reveal(|i| {
         with_app(|a| a.palette_reveal(i.max(0) as usize));
@@ -887,6 +1017,49 @@ impl App {
         } else if self.catcher.is_none() {
             self.catcher = finder_rs::core::explorer_catch::start(instance::open_caught);
         }
+        SHELL_WINDOW.with(|s| s.set(on));
+        self.sync_shell_window();
+        // At start-up the window isn't there yet: try again once it is.
+        if on {
+            for ms in [500, 1500, 4000] {
+                slint::Timer::single_shot(std::time::Duration::from_millis(ms), || {
+                    with_app(|a| a.sync_shell_window());
+                });
+            }
+        }
+    }
+
+    /// Registered as a shell window while the default explorer, so apps'
+    /// "Show in folder" reaches X Finder directly (see shell_window.rs).
+    fn sync_shell_window(&self) {
+        #[cfg(windows)]
+        {
+            if !SHELL_WINDOW.with(|s| s.get()) {
+                shell_window::revoke();
+                return;
+            }
+            let dir = match self.tabs.get(self.active).map(|t| &t.loc) {
+                Some(Location::Dir(p)) => Some(p.clone()),
+                _ => None,
+            };
+            shell_window::navigated(dir.as_deref());
+            if !shell_window::is_registered()
+                && let Some(ui) = self.ui()
+            {
+                use slint::winit_030::WinitWindowAccessor;
+                use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                let hwnd = ui
+                    .window()
+                    .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+                        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+                        _ => None,
+                    })
+                    .flatten();
+                if let Some(h) = hwnd {
+                    shell_window::register(h);
+                }
+            }
+        }
     }
 
     fn toast_action_clicked(&mut self) {
@@ -918,7 +1091,7 @@ pub(crate) fn folder_preview_mode(s: &finder_rs::core::settings::Settings) -> u8
 }
 
 /// Key for per-folder settings: lower-case, no trailing backslash.
-fn folder_key(p: &std::path::Path) -> String {
+pub(crate) fn folder_key(p: &std::path::Path) -> String {
     let s = p.to_string_lossy().to_lowercase();
     match s.trim_end_matches('\\') {
         "" => s,
@@ -982,10 +1155,7 @@ pub fn hide_to_background() -> bool {
         a.save_settings();
         // Like quitting: the tabs go, unless they're to be remembered.
         if !a.settings.restore_tabs {
-            while a.tabs.len() > 1 {
-                let last = a.tabs.len() - 1;
-                a.close_tab(if a.active == last { 0 } else { last });
-            }
+            a.close_unpinned();
             FRESH.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         use slint::winit_030::WinitWindowAccessor;
@@ -998,10 +1168,27 @@ pub fn hide_to_background() -> bool {
 
 impl App {
     /// One tab showing `loc` (the others closed), as if just started.
+    /// Closes every tab but the pinned ones (one tab always stays).
+    pub(super) fn close_unpinned(&mut self) {
+        let mut i = self.tabs.len();
+        while i > 0 {
+            i -= 1;
+            if self.tabs.len() > 1 && !self.tabs[i].pinned {
+                self.close_tab(i);
+            }
+        }
+    }
+
     pub(super) fn start_over(&mut self, loc: Location, select: Option<String>) {
-        while self.tabs.len() > 1 {
-            let last = self.tabs.len() - 1;
-            self.close_tab(if self.active == last { 0 } else { last });
+        self.close_unpinned();
+        // Pinned tabs stay as they are; the folder gets its own tab.
+        match self.tabs.iter().position(|t| !t.pinned) {
+            Some(i) => self.activate(i),
+            None => {
+                self.open_tab(loc, true);
+                self.tabs[self.active].pending_select = select;
+                return;
+            }
         }
         // A fresh history: Back doesn't lead to the closed session.
         let tab = &mut self.tabs[self.active];
@@ -1016,12 +1203,13 @@ impl App {
     pub(super) fn bring_to_front(&mut self) {
         let Some(ui) = self.ui() else { return };
         use slint::winit_030::WinitWindowAccessor;
+        let max = self.settings.window_maximized;
         if UNPLACED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             restore_window(&ui);
             // Off its hidden start spot: the saved place, or the middle of
-            // the screen.
+            // the screen. A maximized window fills its screen instead.
             let (x, y) = (self.settings.window_x, self.settings.window_y);
-            let saved = x != i32::MIN && sys::point_on_screen(x + 40, y + 20);
+            let saved = x != i32::MIN && !(x < -2 && y < -2) && sys::point_on_screen(x + 40, y + 20);
             ui.window().with_winit_window(|w| {
                 use slint::winit_030::winit::dpi::PhysicalPosition;
                 if saved {
@@ -1036,12 +1224,52 @@ impl App {
             });
         }
         if HIDDEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            ui.window().with_winit_window(|w| w.set_visible(true));
+            // Shown cloaked (invisible but drawn) until the first frames are
+            // painted: no white window, no small one growing in the corner.
+            ui.window().with_winit_window(|w| {
+                cloak(w, true);
+                w.set_visible(true);
+                if max {
+                    w.set_maximized(true);
+                }
+            });
+            if max {
+                ui.window().set_maximized(true);
+            }
             repaint_all();
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(90), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.window().with_winit_window(|w| cloak(w, false));
+                }
+            });
         }
         ui.window().set_minimized(false);
         ui.window().with_winit_window(|w| w.focus_window());
     }
+}
+
+/// Hides a shown window from the screen while it still draws (DWM cloak).
+fn cloak(w: &slint::winit_030::winit::window::Window, on: bool) {
+    #[cfg(windows)]
+    {
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+        let Some(hwnd) = w.window_handle().ok().and_then(|h| match h.as_raw() {
+            RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as _)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let v: i32 = on.into();
+        // SAFETY: hwnd is this live window; v outlives the call.
+        unsafe {
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &v as *const i32 as _, 4);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (w, on);
 }
 
 /// The display's scaling is known (once the window exists) or changed
@@ -1118,6 +1346,8 @@ impl App {
             col_root: loc.clone(),
             panes: Vec::new(),
             preview: None,
+            pinned: false,
+            group: 0,
         }
     }
 
@@ -1223,8 +1453,82 @@ impl App {
         }
     }
 
+    /// A folder just opened (nothing to select yet) with videos in it: the
+    /// episode last watched there.
+    /// Works out "Last watched" for tab `idx`'s folder; shown in the status
+    /// bar when it is the active tab. Returns what to select there.
+    fn refresh_episode(&mut self, idx: usize) -> Option<String> {
+        use finder_rs::core::episodes;
+        self.absorb_opened();
+        let found = match (&self.tabs.get(idx).map(|t| &t.loc), self.settings.remember_episode) {
+            (Some(Location::Dir(dir)), true) => episodes::last_watched(dir, &self.settings.watch_log).map(|w| (dir.clone(), w)),
+            _ => None,
+        };
+        let pick = found.as_ref().map(|(_, w)| w.select());
+        if idx == self.active {
+            self.episode = found;
+            self.sync_status();
+        }
+        pick
+    }
+
+    /// Every 2 s: did a player's memory change (PotPlayer closed, VLC moved
+    /// on)? Then log it and update the status bar. A full read every 30 s
+    /// also catches what the fingerprint can't see (the registry).
+    fn poll_episodes(&mut self) {
+        use finder_rs::core::episodes;
+        if !self.settings.remember_episode {
+            return;
+        }
+        self.episode_ticks = self.episode_ticks.wrapping_add(1);
+        // What PotPlayer / VLC is playing now (window title): logged when
+        // it changes, so "Next" in the player is followed live.
+        let now = episodes::playing_now();
+        if now != self.episode_playing {
+            let shown: Vec<PathBuf> = match &self.tab().loc {
+                Location::Dir(d) => vec![d.clone()],
+                _ => Vec::new(),
+            };
+            let mut logged = false;
+            for name in now.iter().filter(|n| !self.episode_playing.contains(n)) {
+                if let Some(p) = episodes::locate(&self.settings.watch_log, name, &shown) {
+                    episodes::opened(&mut self.settings.watch_log, &p);
+                    logged = true;
+                }
+            }
+            self.episode_playing = now;
+            if logged {
+                self.save_settings();
+                self.refresh_episode(self.active);
+            }
+        }
+        let stamp = episodes::stamp();
+        if stamp == self.episode_stamp && self.episode_ticks % 15 != 0 {
+            return;
+        }
+        self.episode_stamp = stamp;
+        if episodes::observe(&mut self.settings.watch_log) {
+            self.save_settings();
+        }
+        let before = self.episode.as_ref().map(|(d, w)| (d.clone(), w.rel.clone(), w.stopped_at));
+        self.refresh_episode(self.active);
+        let after = self.episode.as_ref().map(|(d, w)| (d.clone(), w.rel.clone(), w.stopped_at));
+        if before != after {
+            self.sync_status();
+        }
+    }
+
     fn finish_load(&mut self, idx: usize, error: Option<String>) {
+        let pick = self.refresh_episode(idx);
         let tab = &mut self.tabs[idx];
+        // Select it, unless something else is to be selected (Back, Show in
+        // folder) or already is (a reload).
+        if let Some(name) = pick
+            && tab.pending_select.is_none()
+            && tab.model.cursor().is_none()
+        {
+            tab.pending_select = Some(name);
+        }
         if matches!(tab.loc, Location::Recent | Location::Trash) {
             // Most recently opened / deleted first.
             let newest = ViewOpts { sort: SortKey::Modified, ascending: false, ..tab.applied.clone() };
@@ -1252,6 +1556,11 @@ impl App {
                 tab.model.set_cursor(Some(e));
                 tab.model.set_anchor(Some(e));
                 scroll_row = Some(row);
+                if idx == self.active
+                    && let Location::Dir(d) = &tab.loc
+                {
+                    finder_rs::core::explorer_catch::log(&format!("selected {name:?} in {d:?}"));
+                }
             }
         } else {
             scroll_row = tab.model.cursor_row();
@@ -1259,7 +1568,7 @@ impl App {
         if idx == self.active {
             self.sync_status();
             if let (Some(ui), Some(row)) = (self.ui(), scroll_row) {
-                ui.invoke_scroll_to_row(row as i32);
+                ui.invoke_center_row(row as i32);
             }
             if self.view == ViewMode::Gallery && self.tab().model.cursor().is_none() {
                 self.move_cursor_to(0, false);
@@ -1459,6 +1768,10 @@ impl App {
     }
 
     fn sidebar_clicked(&mut self, i: usize) {
+        if self.places.get(i).is_some_and(|p| p.shelf) {
+            self.toggle_shelf();
+            return;
+        }
         if let Some(loc) = self.places.get(i).and_then(|p| p.loc.clone()) {
             self.navigate(loc, None);
         }
@@ -1479,8 +1792,14 @@ impl App {
     // ---- tabs --------------------------------------------------------------
 
     fn open_tab(&mut self, loc: Location, activate: bool) {
-        let tab = self.make_tab(loc);
-        let at = self.active + 1;
+        let mut tab = self.make_tab(loc);
+        // Next to the tab it came from, in its group; after the pinned ones.
+        let (at, group) = self.new_tab_slot();
+        tab.group = group;
+        let at = at.min(self.tabs.len());
+        if at <= self.active && self.active < self.tabs.len() {
+            self.active += 1;
+        }
         self.tabs.insert(at, tab);
         self.start_load(at);
         if activate {
@@ -1497,6 +1816,8 @@ impl App {
         self.save_scroll();
         let tab = self.tabs.remove(i);
         tab.cancel.cancel();
+        self.remember_closed(tab.loc.clone());
+        self.prune_groups();
         let next = if i < self.active {
             self.active - 1
         } else {
@@ -1551,6 +1872,7 @@ impl App {
         self.sync_columns();
         self.rewatch();
         self.start_folder_sizes();
+        self.refresh_episode(i);
         // Changed while the tab wasn't on screen: list it again.
         let tab = &self.tabs[i];
         if let Location::Dir(p) = &tab.loc
@@ -2140,6 +2462,10 @@ impl App {
             Command::Paste => self.paste(),
             Command::Duplicate => self.duplicate(),
             Command::Undo => self.undo(),
+            Command::AddToShelf => self.add_to_shelf(Vec::new()),
+            Command::ReopenTab => self.reopen_closed(0),
+            Command::TagPicker => self.open_tag_picker(),
+            Command::ToggleShelf => self.toggle_shelf(),
             Command::Rename => self.begin_rename(),
             Command::NewFolder => self.new_folder(),
             Command::Recycle => self.delete_selection(false),
@@ -2466,6 +2792,9 @@ impl App {
             return;
         };
         b.set_preview_info(card);
+        let on_shelf = self.is_on_shelf(&path);
+        b.set_preview_on_shelf(on_shelf);
+        let tab = &mut self.tabs[self.active];
 
         if is_dir {
             // Column view lists the folder in the next column.
@@ -2643,6 +2972,25 @@ impl App {
                 b.set_pv_truncated(truncated);
                 b.set_pv_kind(4);
             }
+            Content::Icon(px) => {
+                // Shown at up to 160 px: scale it down here (sharp).
+                let side = (160.0 * ui.window().scale_factor()) as u32;
+                b.set_pv_image(thumbs::to_image(&shell::fit(&px, side, side)));
+                b.set_pv_kind(8);
+            }
+            Content::Files { rows, more } => {
+                let rows: Vec<crate::ZipRow> = rows
+                    .into_iter()
+                    .map(|(name, size)| crate::ZipRow {
+                        icon: format::icon_for_name(&name).into(),
+                        size: format::size(size).into(),
+                        name: name.into(),
+                    })
+                    .collect();
+                b.set_pv_files(ModelRc::new(VecModel::from(rows)));
+                b.set_pv_truncated(more > 0);
+                b.set_pv_kind(9);
+            }
             Content::Nothing(note) => {
                 b.set_pv_note(note.into());
                 b.set_pv_kind(6);
@@ -2806,6 +3154,7 @@ impl App {
     // ---- pushing state to the UI -------------------------------------------
 
     fn sync_all(&mut self) {
+        self.sync_shelf();
         let Some(ui) = self.ui() else { return };
         let b = ui.global::<Bridge>();
         let tab = self.tab();
@@ -2851,7 +3200,7 @@ impl App {
             .map(|p| SidebarItem {
                 label: p.label.as_str().into(),
                 icon: p.icon.into(),
-                header: p.loc.is_none(),
+                header: p.loc.is_none() && !p.shelf,
                 tag: p.tag,
                 favorite: p.favorite,
             })
@@ -2862,10 +3211,11 @@ impl App {
     fn sync_tabs(&self) {
         let Some(ui) = self.ui() else { return };
         let b = ui.global::<Bridge>();
-        let items: Vec<TabItem> = self.tabs.iter().map(|t| TabItem { title: self.loc_title(&t.loc).into() }).collect();
+        let items: Vec<TabItem> = self.tab_items();
         b.set_tabs(ModelRc::new(VecModel::from(items)));
         b.set_active_tab(self.active as i32);
         self.sync_slots();
+        self.sync_shell_window();
     }
 
     fn sync_view_opts(&self) {
@@ -2890,11 +3240,25 @@ impl App {
             let _ = shown;
             self.selection_status()
         };
+        // "Last watched" has its own place; a passing note covers it.
+        let episode = match (&self.episode, &tab.loc) {
+            (Some((d, w)), Location::Dir(cur)) if d == cur && !tab.loading => Some((d, w)),
+            _ => None,
+        };
         let right = match (&self.note, tab.elapsed) {
             (Some(note), _) => note.clone(),
+            _ if episode.is_some() => String::new(),
             (None, Some(t)) if tab.error.is_none() => format!("Listed in {} ms", t.as_millis()),
             _ => String::new(),
         };
+        let show = episode.is_some() && self.note.is_none();
+        b.set_episode_show(show);
+        if let Some((d, w)) = episode.filter(|_| show) {
+            b.set_episode_folders(w.folders().into());
+            b.set_episode_name(w.name().into());
+            b.set_episode_at(w.at().into());
+            b.set_episode_tip(w.full(d).into());
+        }
         if b.get_status_left() != left.as_str() || b.get_status_right() != right.as_str() {
             b.set_status_serial(b.get_status_serial().wrapping_add(1));
         }

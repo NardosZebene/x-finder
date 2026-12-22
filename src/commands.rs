@@ -36,6 +36,13 @@ pub enum Command {
     Paste,
     Duplicate,
     Undo,
+    /// Shelf: gather files (Ctrl+S) and show/hide it.
+    AddToShelf,
+    ToggleShelf,
+    /// Reopens the last closed tab (Ctrl+Shift+T).
+    ReopenTab,
+    /// Popup of colour tags for the selection (keys 1–7, 0 clears).
+    TagPicker,
     Rename,
     NewFolder,
     Recycle,
@@ -102,6 +109,10 @@ impl Command {
             Command::Paste => "Paste",
             Command::Duplicate => "Duplicate",
             Command::Undo => "Undo",
+            Command::AddToShelf => "Add to Shelf",
+            Command::ToggleShelf => "Show/Hide Shelf",
+            Command::ReopenTab => "Reopen Closed Tab",
+            Command::TagPicker => "Tag Selected Items…",
             Command::Rename => "Rename",
             Command::NewFolder => "New Folder",
             Command::Recycle => "Move to Recycle Bin",
@@ -135,7 +146,7 @@ fn is(c: char, key: Key) -> bool {
 pub const BINDABLE: &[(&str, Command, &str)] = {
     use Command::*;
     &[
-        ("palette", Palette, "Ctrl+Shift+P"),
+        ("palette", Palette, "Ctrl+K"),
         ("search", Search, "Ctrl+F"),
         ("goto", GoTo, "Ctrl+G"),
         ("edit-path", EditPath, "Ctrl+L"),
@@ -154,6 +165,8 @@ pub const BINDABLE: &[(&str, Command, &str)] = {
         ("show-enclosing", ShowEnclosing, ""),
         ("new-tab", NewTab, "Ctrl+T"),
         ("close-tab", CloseTab, "Ctrl+W"),
+        ("reopen-tab", ReopenTab, "Ctrl+Shift+T"),
+        ("tag-picker", TagPicker, "Alt+T"),
         ("next-tab", NextTab, "Ctrl+Tab"),
         ("prev-tab", PrevTab, "Ctrl+Shift+Tab"),
         ("open-new-tab", OpenInNewTab, "Ctrl+Enter"),
@@ -164,6 +177,8 @@ pub const BINDABLE: &[(&str, Command, &str)] = {
         ("paste", Paste, "Ctrl+V"),
         ("duplicate", Duplicate, "Ctrl+D"),
         ("undo", Undo, "Ctrl+Z"),
+        ("add-to-shelf", AddToShelf, "Ctrl+S"),
+        ("shelf", ToggleShelf, ""),
         ("copy-path", CopyPath, "Ctrl+Shift+C"),
         ("recycle", Recycle, "Delete"),
         ("delete-forever", DeleteForever, "Shift+Delete"),

@@ -1,7 +1,7 @@
 // The only connection between UI and Rust. The UI reads state from these
 // properties and reports user intent through the callbacks; it never touches
 // the disk itself (plan §4).
-import { PaletteItem, CodeLine, FileRow, Crumb, SidebarItem, TabItem, SlotData, PaneData, PreviewInfo, DocBlock, TableRow, StripItem, MenuEntry, PcCard, ShortcutRow } from "types.slint";
+import { PaletteItem, CodeLine, FileRow, Crumb, SidebarItem, TabItem, SlotData, PaneData, PreviewInfo, DocBlock, TableRow, StripItem, MenuEntry, PcCard, ShortcutRow, ShelfItem, ZipRow } from "types.slint";
 
 export global Bridge {
     // Current folder
@@ -26,6 +26,8 @@ export global Bridge {
     // software renderer can never keep showing a stale copy.
     in property <int> status-serial;
     in property <string> status-right;
+    // Hover text for the right part (full path of "Last watched").
+    in property <string> status-tip;
     // Important one-off message shown over the list (see App::toast).
     in-out property <string> toast;
     in-out property <int> toast-serial;
@@ -63,6 +65,7 @@ export global Bridge {
     in property <bool> pv-mono;
     in property <[DocBlock]> pv-blocks;
     in property <[TableRow]> pv-table;
+    in property <[ZipRow]> pv-files;
     in property <string> pv-title;
     in property <string> pv-note;
     in property <int> pv-page;
@@ -148,6 +151,8 @@ export global Bridge {
     callback menu-hover(index: int);
     callback menu-pick(id: string);
     callback menu-close();
+    // A key while a menu is open (the tag picker's 1–7 / 0); true = used.
+    callback menu-key(text: string) -> bool;
     // Right-clicks that open a menu.
     callback background-context(x: length, y: length);
     callback place-context(index: int, x: length, y: length);
@@ -170,6 +175,22 @@ export global Bridge {
     in property <bool> set-show-recents;
     in property <bool> set-show-trash;
     in property <bool> set-restore-tabs;
+    in property <bool> set-remember-episode;
+    in property <bool> set-reveal-one-tab;
+    in property <int> set-html-mode;
+    in property <bool> set-zip-list;
+    in property <bool> set-program-icons;
+    in property <bool> set-epub-text;
+    // Status bar "Last watched": folders on the way, the file, its time.
+    in property <bool> episode-show;
+    in property <string> episode-folders;
+    in property <string> episode-name;
+    in property <string> episode-at;
+    in property <string> episode-tip;
+    // Settings window: section shown, search text, and the search test.
+    in-out property <int> settings-page;
+    in-out property <string> settings-query;
+    pure callback settings-match(query: string, words: string) -> bool;
     in property <bool> set-default-explorer;
     in property <bool> set-app-shortcuts;
     // Keyboard shortcuts: every action with its key; "open" = the key that
@@ -215,6 +236,41 @@ export global Bridge {
     callback drop-pane(pane: int, row: int, data: data-transfer);
     callback can-drop-place(index: int, data: data-transfer) -> bool;
     callback drop-place(index: int, data: data-transfer);
+    // Shelf: files gathered from anywhere, then copied or moved here.
+    in property <[ShelfItem]> shelf-items;
+    in property <bool> shelf-open;
+    // The folder shown can take files (Copy here / Move here).
+    in property <bool> shelf-here;
+    callback shelf-remove(index: int);
+    callback shelf-reveal(index: int);
+    callback shelf-copy(move: bool);
+    callback shelf-clear();
+    // Shelf 🗑: popup asking Recycle Bin (default) or delete for good.
+    callback shelf-delete-ask(index: int);
+    callback shelf-delete(index: int, permanent: bool);
+    in-out property <bool> shelf-del-open;
+    in-out property <int> shelf-del-index;
+    in-out property <string> shelf-del-name;
+    in-out property <bool> shelf-del-perm;
+    // Deleting everything: the names, one per line.
+    in-out property <string> shelf-del-list;
+    // Quick Look: put the file shown on the shelf (or take it off).
+    callback shelf-toggle-current();
+    in property <bool> preview-on-shelf;
+    callback shelf-close();
+    // Shelf folders: open one, back to the top, new, rename (inline editor
+    // on row `shelf-edit`), drag a file onto one (row -1: the panel, -2: ←).
+    in property <string> shelf-folder;
+    in property <int> shelf-files;
+    callback shelf-open-item(index: int);
+    callback shelf-enter(index: int);
+    callback shelf-back();
+    callback shelf-new-group();
+    callback shelf-rename(index: int, name: string);
+    in-out property <int> shelf-edit: -1;
+    pure callback shelf-drag(index: int) -> data-transfer;
+    callback can-drop-shelf-at(index: int, data: data-transfer) -> bool;
+    callback drop-shelf-at(index: int, data: data-transfer);
     callback can-drop-tab(index: int, data: data-transfer) -> bool;
     callback drop-tab(index: int, data: data-transfer);
     callback can-drop-here(data: data-transfer) -> bool;
@@ -255,6 +311,11 @@ export global Bridge {
     callback tab-closed(index: int);
     // Right-click on a tab: close / tab groups menu.
     callback tab-context(index: int, x: length, y: length);
+    // Tab groups: click the chip to fold, right-click for its menu.
+    callback group-clicked(group: int);
+    callback group-context(group: int, x: length, y: length);
+    // The tab list (open + recently closed) button left of the tabs.
+    callback tab-list(x: length, y: length);
     callback new-tab();
 
     // Split layouts (see components/split.slint): 0 single, 1 side by side,
@@ -291,10 +352,18 @@ export global Bridge {
     callback palette-run(index: int);
     // Ctrl+Enter: show a file in its folder instead of opening it.
     callback palette-reveal(index: int);
+    // Tab: the highlighted row's text into the box.
+    callback palette-complete(index: int);
     // Up / Down through earlier commands; false when there is nothing to show.
     callback palette-history(older: bool) -> bool;
     in property <bool> palette-browsing;
     callback palette-close();
+    // Filter chips: 0 All, 1 Folders, 2 Documents, 3 Images, 4 Video,
+    // 5 Audio; where 0 Everywhere, 1 This folder. Counts per chip.
+    in-out property <int> palette-kind;
+    in-out property <int> palette-where;
+    in property <[int]> palette-counts;
+    in property <bool> palette-chips;
     // "!command" output shown under the list.
     in property <string> palette-output;
     in property <bool> palette-running;

@@ -10,7 +10,7 @@ component TagDot inherits Rectangle {
     callback clicked();
     width: 18px;
     height: 18px;
-    border-radius: 9px;
+    border-radius: self.width / 2;
     background: tint;
     border-width: set ? 2px : (ta.has-hover ? 2px : 0px);
     border-color: set ? Theme.text : #ffffff80;
@@ -27,6 +27,32 @@ component TagDot inherits Rectangle {
     }
 }
 
+// Alt+T: one round colour button; a white tick when the tag is set.
+component StripDot inherits Rectangle {
+    in property <color> tint;
+    in property <bool> set;
+    in property <string> key;
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: ta.has-hover ? tint.brighter(12%) : tint;
+    border-width: ta.has-hover && !set ? 2px : 0px;
+    border-color: #ffffff90;
+    if set: Image {
+        x: 6px;
+        y: 6px;
+        width: 14px;
+        height: 14px;
+        source: Icons.glyph("check");
+        colorize: #ffffff;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component MenuRow inherits Rectangle {
     in property <MenuEntry> entry;
     in property <bool> sub-open;
@@ -34,7 +60,7 @@ component MenuRow inherits Rectangle {
     callback picked(id: string);
 
     // kind: 0 item, 1 separator, 2 submenu, 3 tag row
-    height: entry.kind == 1 ? 9px : entry.kind == 3 ? 32px : 26px;
+    height: entry.kind == 1 ? 9px : entry.kind == 3 ? 32px : entry.kind == 4 ? 34px : 26px;
     property <bool> interactive: entry.enabled && (entry.kind == 0 || entry.kind == 2);
     property <bool> hot: (ta.has-hover && root.interactive) || (root.sub-open && entry.kind == 2);
     property <bool> hovering: ta.has-hover;
@@ -59,7 +85,25 @@ component MenuRow inherits Rectangle {
         background: root.hot ? Theme.accent : transparent;
     }
 
-    if (entry.kind == 0 || entry.kind == 2) && (entry.icon != "" || entry.checked): Image {
+    // A colour tag (Alt+T picker): its dot, with a tick when set.
+    if entry.kind == 0 && entry.tags > 0: Rectangle {
+        x: 13px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Theme.tag-colors[round(Math.log(entry.tags, 2))];
+        if entry.checked: Image {
+            x: 3px;
+            y: 3px;
+            width: 10px;
+            height: 10px;
+            source: Icons.glyph("check");
+            colorize: #ffffff;
+        }
+    }
+
+    if (entry.kind == 0 || entry.kind == 2) && entry.tags == 0 && (entry.icon != "" || entry.checked): Image {
         x: 14px;
         y: (parent.height - self.height) / 2;
         width: 15px;
@@ -112,8 +156,45 @@ component MenuRow inherits Rectangle {
         }
     }
 
+    if entry.kind == 4: HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 9px;
+        alignment: start;
+        for c[i] in Theme.tag-colors: VerticalLayout {
+            alignment: center;
+            StripDot {
+                tint: c;
+                set: Math.mod(floor(entry.tags / Math.pow(2, i)), 2) == 1;
+                clicked => { root.picked("tag:" + i); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle { width: 1px; height: 20px; background: Theme.menu-separator; }
+        }
+        VerticalLayout {
+            alignment: center;
+            clear := Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 13px;
+                background: cta.has-hover ? Theme.menu-separator : transparent;
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    source: Icons.glyph("close");
+                    colorize: Theme.text-secondary;
+                }
+                cta := TouchArea {
+                    clicked => { root.picked("remove-tags"); }
+                }
+            }
+        }
+    }
+
     ta := TouchArea {
-        enabled: entry.kind != 1 && entry.kind != 3;
+        enabled: entry.kind != 1 && entry.kind != 3 && entry.kind != 4;
         clicked => {
             if entry.kind == 0 && entry.enabled {
                 root.picked(entry.id);
@@ -128,9 +209,11 @@ component MenuPanel inherits Rectangle {
     callback hovered(index: int, row-y: length);
     callback picked(id: string);
 
-    width: 270px;
+    // The Alt+T colour strip is a small pill instead of a list.
+    property <bool> strip: root.items.length == 1 && root.items[0].kind == 4;
+    width: strip ? 312px : 270px;
     height: rows.preferred-height;
-    border-radius: 9px;
+    border-radius: strip ? 22px : 9px;
     background: Theme.menu-bg;
     border-width: 1px;
     border-color: Theme.menu-border;

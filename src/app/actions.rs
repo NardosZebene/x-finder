@@ -19,6 +19,8 @@ pub(super) struct RenameTarget {
     pub tag: Option<usize>,
     /// Naming a new tab group instead.
     pub group: bool,
+    /// Renaming a coloured tab group in the tab bar.
+    pub live_group: Option<u32>,
 }
 
 /// Most files offered as one drag payload (keeps select-all on huge folders cheap).
@@ -229,32 +231,60 @@ impl App {
     /// Runs a file operation on a worker thread with Windows' copy engine.
     /// The folder watcher updates the listing as files change.
     pub(super) fn run_op(&mut self, op: Op) {
+        self.run_ops(vec![op], None);
+    }
+
+    /// Runs `ops` one after another on a worker thread (each its own undo
+    /// step); stops at the first error. Copy/Move into a missing folder
+    /// creates it first. `done` replaces the status-bar text on success.
+    pub(super) fn run_ops(&mut self, ops: Vec<Op>, done: Option<String>) {
+        if ops.is_empty() {
+            return;
+        }
         self.note("Working…");
-        // Where each item ends up, so tagged items stay findable.
-        let moves: Vec<(PathBuf, PathBuf)> = match &op {
-            Op::Rename { source, new_name } => vec![(source.clone(), source.with_file_name(new_name))],
-            Op::Move { sources, dest } => sources
-                .iter()
-                .filter_map(|s| Some((s.clone(), dest.join(s.file_name()?))))
-                .collect(),
-            _ => Vec::new(),
-        };
         super::undo::RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         std::thread::spawn(move || {
             shell::init_thread(true);
-            let before = super::undo::before(&op);
-            let result = fileops::run(&op);
-            let step = super::undo::finish(before);
-            super::undo::RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            if result.is_ok() {
-                for (from, to) in &moves {
-                    finder_rs::core::tags::moved(from, to);
+            let mut steps = Vec::new();
+            let mut result = Ok(());
+            let mut desc = String::new();
+            for op in &ops {
+                // Where each item ends up, so tagged items stay findable.
+                let moves: Vec<(PathBuf, PathBuf)> = match op {
+                    Op::Rename { source, new_name } => vec![(source.clone(), source.with_file_name(new_name))],
+                    Op::Move { sources, dest } => sources
+                        .iter()
+                        .filter_map(|s| Some((s.clone(), dest.join(s.file_name()?))))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if let Op::Copy { dest, .. } | Op::Move { dest, .. } = op
+                    && !dest.exists()
+                    && let Err(e) = std::fs::create_dir_all(dest)
+                {
+                    result = Err(format!("Couldn't create “{}”: {e}", dest.display()));
+                    break;
+                }
+                let before = super::undo::before(op);
+                let r = fileops::run(op);
+                if let Some(step) = super::undo::finish(before) {
+                    steps.push((op.describe(), step));
+                }
+                desc = op.describe();
+                if r.is_ok() {
+                    for (from, to) in &moves {
+                        finder_rs::core::tags::moved(from, to);
+                    }
+                } else {
+                    result = r;
+                    break;
                 }
             }
-            let desc = op.describe();
+            super::undo::RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            let desc = done.unwrap_or(desc);
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(step) = step {
-                    super::undo::push(desc.clone(), step);
+                for (d, step) in steps {
+                    super::undo::push(d, step);
                 }
                 with_app(|a| {
                     // Lists that aren't a watched folder: drop what's gone.
@@ -283,7 +313,7 @@ impl App {
     }
 
     /// Select the items a running paste/duplicate/drop creates in this folder.
-    fn expect_new_items(&mut self) {
+    pub(super) fn expect_new_items(&mut self) {
         self.select_after.clear();
         self.new_items.clear();
         self.select_new = true;
@@ -302,7 +332,7 @@ impl App {
         if sources.is_empty() {
             return;
         }
-        self.run_op(if permanently { Op::Delete { sources } } else { Op::Recycle { sources } });
+        self.run_op(if permanently { Op::Delete { sources, quiet: false } } else { Op::Recycle { sources } });
     }
 
     pub(super) fn duplicate(&mut self) {
@@ -347,7 +377,7 @@ impl App {
         model.set_cursor(found.first().copied());
         model.set_anchor(found.first().copied());
         if let (Some(ui), Some(&row)) = (self.ui(), rows.iter().min()) {
-            ui.invoke_scroll_to_row(row as i32);
+            ui.invoke_center_row(row as i32);
         }
         self.sync_status();
         self.schedule_preview();
@@ -384,7 +414,7 @@ impl App {
         b.set_rename_error(SharedString::new());
         b.set_rename_group(false);
         b.set_renaming(true);
-        self.rename_target = Some(RenameTarget { path, tag: None, group: false });
+        self.rename_target = Some(RenameTarget { path, tag: None, group: false, live_group: None });
     }
 
     /// "Rename Tag…": e.g. Red → Work.
@@ -398,7 +428,7 @@ impl App {
         b.set_rename_error(SharedString::new());
         b.set_rename_group(false);
         b.set_renaming(true);
-        self.rename_target = Some(RenameTarget { path: PathBuf::new(), tag: Some(tag), group: false });
+        self.rename_target = Some(RenameTarget { path: PathBuf::new(), tag: Some(tag), group: false, live_group: None });
     }
 
     pub(super) fn rename_commit(&mut self, text: &str) {
@@ -406,6 +436,14 @@ impl App {
         let Some(ui) = self.ui() else { return };
         let b = ui.global::<Bridge>();
         let new_name = text.trim().to_string();
+        if let Some(gid) = target.live_group {
+            self.rename_target = None;
+            b.set_renaming(false);
+            if !new_name.is_empty() {
+                self.rename_group(gid, new_name);
+            }
+            return;
+        }
         if target.group {
             if new_name.is_empty() {
                 b.set_rename_error("A group needs a name.".into());

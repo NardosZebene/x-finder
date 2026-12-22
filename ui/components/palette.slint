@@ -1,13 +1,79 @@
-// Command palette (Ctrl+Shift+P) / quick jump (Ctrl+G): type a command
+// Command palette (Ctrl+K) / quick jump (Ctrl+G): type a command
 // ("mkdir a, b", "touch x.txt", "cd docs") or search actions and folders.
 import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { Bridge } from "../bridge.slint";
 
+// A filter chip under the search box: dot · label · count, all on one line.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <int> count: -1;
+    in property <color> dot: transparent;
+    in property <bool> on;
+    in property <string> glyph;
+    callback clicked();
+    height: 26px;
+    width: row.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: 13px;
+    background: root.on ? Theme.accent.transparentize(78%) : ta.has-hover ? Theme.hover : Theme.field;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent.transparentize(30%) : transparent;
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 11px;
+        spacing: 6px;
+        if root.dot != transparent: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.dot;
+            }
+        }
+        if root.glyph != "": VerticalLayout {
+            alignment: center;
+            Image {
+                width: 13px;
+                height: 13px;
+                source: Icons.glyph(root.glyph);
+                colorize: root.on ? Theme.accent : Theme.text-secondary;
+            }
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-size: Theme.font-small;
+            color: root.on ? Theme.text : Theme.text-secondary;
+        }
+        if root.count >= 0: Text {
+            text: root.count;
+            vertical-alignment: center;
+            font-size: Theme.font-label;
+            font-weight: 600;
+            color: root.on ? Theme.accent : Theme.text-tertiary;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component CommandPalette inherits Rectangle {
     // Give keyboard focus back to the file list.
     callback closed();
     background: #00000033;
+
+    function set-kind(k: int) {
+        Bridge.palette-kind = k;
+        Bridge.palette-changed(Bridge.palette-text);
+    }
+    function toggle-where() {
+        Bridge.palette-where = Bridge.palette-where == 0 ? 1 : 0;
+        Bridge.palette-changed(Bridge.palette-text);
+    }
 
     function close() {
         Bridge.palette-close();
@@ -42,6 +108,11 @@ export component CommandPalette inherits Rectangle {
                         root.close();
                         return accept;
                     }
+                    // Tab: put the highlighted suggestion in the box.
+                    if e.text == Key.Tab && !e.modifiers.shift {
+                        Bridge.palette-complete(Bridge.palette-index);
+                        return accept;
+                    }
                     // Down: newer command while going through earlier ones,
                     // otherwise the next row.
                     if e.text == Key.DownArrow {
@@ -58,6 +129,16 @@ export component CommandPalette inherits Rectangle {
                         }
                         Bridge.palette-index = Math.max(0, Bridge.palette-index - 1);
                         return accept;
+                    }
+                    // Ctrl+1…6: filter chips; Ctrl+7: Everywhere / This folder.
+                    if e.modifiers.control && !e.modifiers.shift && !e.modifiers.alt && Bridge.palette-chips {
+                        if e.text == "1" { root.set-kind(0); return accept; }
+                        if e.text == "2" { root.set-kind(1); return accept; }
+                        if e.text == "3" { root.set-kind(2); return accept; }
+                        if e.text == "4" { root.set-kind(3); return accept; }
+                        if e.text == "5" { root.set-kind(4); return accept; }
+                        if e.text == "6" { root.set-kind(5); return accept; }
+                        if e.text == "7" { root.toggle-where(); return accept; }
                     }
                     if e.text == Key.Return && e.modifiers.control && !e.modifiers.shift {
                         Bridge.palette-reveal(Bridge.palette-index);
@@ -123,6 +204,27 @@ export component CommandPalette inherits Rectangle {
             Rectangle {
                 height: 1px;
                 background: Theme.menu-separator;
+            }
+            if Bridge.palette-chips: HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 10px;
+                padding-bottom: 4px;
+                spacing: 6px;
+                alignment: start;
+                Chip { text: "All"; dot: Theme.text-tertiary; count: Bridge.palette-counts[0]; on: Bridge.palette-kind == 0; clicked => { root.set-kind(0); } }
+                Chip { text: "Folders"; dot: #5aa9ff; count: Bridge.palette-counts[1]; on: Bridge.palette-kind == 1; clicked => { root.set-kind(1); } }
+                Chip { text: "Documents"; dot: #ef6b5b; count: Bridge.palette-counts[2]; on: Bridge.palette-kind == 2; clicked => { root.set-kind(2); } }
+                Chip { text: "Images"; dot: #2f9e6e; count: Bridge.palette-counts[3]; on: Bridge.palette-kind == 3; clicked => { root.set-kind(3); } }
+                Chip { text: "Video"; dot: #8a4fd8; count: Bridge.palette-counts[4]; on: Bridge.palette-kind == 4; clicked => { root.set-kind(4); } }
+                Chip { text: "Audio"; dot: #e0a030; count: Bridge.palette-counts[5]; on: Bridge.palette-kind == 5; clicked => { root.set-kind(5); } }
+                Rectangle { horizontal-stretch: 1; }
+                Chip {
+                    text: Bridge.palette-where == 0 ? "Everywhere" : "This folder";
+                    glyph: Bridge.palette-where == 0 ? "computer" : "folder";
+                    on: Bridge.palette-where == 1;
+                    clicked => { root.toggle-where(); }
+                }
             }
             VerticalLayout {
                 padding: 6px;
@@ -224,6 +326,8 @@ export component CommandPalette inherits Rectangle {
                     height: parent.height;
                     text: Bridge.palette-output-status != ""
                         ? Bridge.palette-output-status + "   ·   Ctrl+Shift+C copy   ·   Enter run again   ·   Esc close"
+                        : Bridge.palette-chips
+                        ? "↑↓ choose   ·   Enter open   ·   Ctrl+Enter show in folder   ·   Ctrl+1…6 filter   ·   Ctrl+7 Everywhere / This folder   ·   Esc close"
                         : "↑↓ choose   ·   Enter run   ·   Esc close   ·   Ctrl+G jump to a folder";
                     vertical-alignment: center;
                     font-size: Theme.font-label;

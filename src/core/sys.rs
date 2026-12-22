@@ -184,6 +184,45 @@ pub fn drives() -> Vec<Drive> {
 /// worker thread.
 #[cfg(windows)]
 pub fn shell_open(path: &Path) -> Result<(), String> {
+    // Pictures and videos: hand the viewer the rest of the folder too, so its
+    // next / previous arrows work (as when opened from Explorer).
+    // SAFETY: plain COM init of this worker thread.
+    unsafe { win::CoInitializeEx(std::ptr::null_mut(), 0x2 | 0x4) };
+    if is_media(path) && matches!(launch_with_folder(path), Ok(true)) {
+        return Ok(());
+    }
+    shell_execute(path)
+}
+
+#[cfg(windows)]
+fn is_media(path: &Path) -> bool {
+    const EXT: &[&str] = &[
+        "jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "heic", "heif", "avif", "tif", "tiff", "ico", "dng",
+        "cr2", "nef", "arw", "raw", "mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v",
+    ];
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).is_some_and(|e| EXT.contains(&e.as_str()))
+}
+
+/// Opens `path` with the folder's other files as neighbours (Photos' arrows).
+#[cfg(windows)]
+fn launch_with_folder(path: &Path) -> windows::core::Result<bool> {
+    use windows::core::HSTRING;
+    use windows::Storage::Search::{FolderDepth, QueryOptions};
+    use windows::Storage::{StorageFile, StorageFolder};
+    use windows::System::{Launcher, LauncherOptions};
+    let Some(parent) = path.parent() else { return Ok(false) };
+    let folder = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(parent.as_os_str()))?.join()?;
+    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
+    let opts = QueryOptions::new()?;
+    opts.SetFolderDepth(FolderDepth::Shallow)?;
+    let query = folder.CreateFileQueryWithOptions(&opts)?;
+    let launch = LauncherOptions::new()?;
+    launch.SetNeighboringFilesQuery(&query)?;
+    Launcher::LaunchFileWithOptionsAsync(&file, &launch)?.join()
+}
+
+#[cfg(windows)]
+fn shell_execute(path: &Path) -> Result<(), String> {
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
     const SW_SHOWNORMAL: i32 = 1;

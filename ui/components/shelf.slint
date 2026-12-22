@@ -1,0 +1,478 @@
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { Bridge } from "../bridge.slint";
+import { IconButton } from "controls.slint";
+import { ListView } from "std-widgets.slint";
+
+// A text button at the bottom of the shelf.
+component ShelfButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30px;
+    border-radius: Theme.r-control;
+    background: !root.enabled ? Theme.hover
+        : root.primary ? (ta.pressed ? Theme.selection : Theme.accent)
+        : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    border-width: root.primary ? 0px : 1px;
+    border-color: Theme.border;
+    opacity: root.enabled ? 1 : 0.5;
+    Text {
+        text: root.text;
+        font-weight: 600;
+        color: root.primary && root.enabled ? #ffffff : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Shelf: files gathered from anywhere (Ctrl+S, right-click → Add to
+// shelf, or dropped here), then copied or moved into the folder shown.
+// Shelf folders group files; drag a file onto one (or onto ← to take it out).
+export component Shelf inherits Rectangle {
+    property <bool> in-folder: Bridge.shelf-folder != "";
+    background: drop.has-drag ? Theme.focus-ring : Theme.surface;
+    // Under the rows, so a shelf folder row takes drops over it.
+    drop := DropArea {
+        can-drop(e) => {
+            return Bridge.can-drop-shelf-at(-1, e.data) ? DragAction.copy : DragAction.none;
+        }
+        dropped(e) => {
+            Bridge.drop-shelf-at(-1, e.data);
+            return DragAction.copy;
+        }
+    }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 4px;
+            height: 28px;
+            // ←: back to the top; drop a file here to take it out of the folder.
+            if root.in-folder: Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: Theme.r-control;
+                background: back-drop.has-drag ? Theme.accent.transparentize(70%) : back-ta.pressed ? Theme.pressed : back-ta.has-hover ? Theme.hover : transparent;
+                Image {
+                    width: 16px;
+                    height: 16px;
+                    source: Icons.glyph("back");
+                    colorize: Theme.text-secondary;
+                }
+                back-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Bridge.shelf-edit = -1; Bridge.shelf-back(); }
+                }
+                back-drop := DropArea {
+                    can-drop(e) => {
+                        return Bridge.can-drop-shelf-at(-2, e.data) ? DragAction.move : DragAction.none;
+                    }
+                    dropped(e) => {
+                        Bridge.drop-shelf-at(-2, e.data);
+                        return DragAction.move;
+                    }
+                }
+            }
+            Image {
+                y: (parent.height - self.height) / 2;
+                width: 16px;
+                height: 16px;
+                source: Icons.glyph(root.in-folder ? "folder" : "shelf");
+                colorize: Theme.accent;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: (root.in-folder ? Bridge.shelf-folder : "Shelf") + (Bridge.shelf-files == 0 ? "" : "  ·  " + Bridge.shelf-files);
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+                color: Theme.text;
+            }
+            if !root.in-folder: IconButton {
+                width: 28px;
+                glyph: "newfolder";
+                icon-size: 15px;
+                tip: "New shelf folder";
+                clicked => { Bridge.shelf-new-group(); }
+            }
+            // Delete every file shown (asks first; Shift: permanently).
+            if Bridge.shelf-files > 0: Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: Theme.r-control;
+                background: da-ta.pressed ? Theme.danger.transparentize(70%) : da-ta.has-hover ? Theme.danger.transparentize(85%) : transparent;
+                Image {
+                    width: 14px;
+                    height: 14px;
+                    source: Icons.glyph("trash");
+                    colorize: da-ta.has-hover ? Theme.danger : Theme.text-secondary;
+                }
+                da-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Bridge.shelf-delete-ask(-1); }
+                }
+            }
+            IconButton {
+                width: 26px;
+                glyph: "close";
+                icon-size: 12px;
+                tip: "Hide shelf (Ctrl+S then adds quietly; open it from the sidebar)";
+                clicked => { Bridge.shelf-close(); }
+            }
+        }
+        if Bridge.shelf-items.length == 0: Text {
+            vertical-stretch: 1;
+            text: root.in-folder
+                ? "This shelf folder is empty.\n\nPress Ctrl+S while it's open, or drag files here."
+                : "Gather files here from any folder, then copy or move them all at once.\n\nSelect files and press Ctrl+S, right-click → Add to Shelf, or drag them here.";
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: Theme.text-tertiary;
+        }
+        if Bridge.shelf-items.length > 0: ListView {
+            vertical-stretch: 1;
+            for item[i] in Bridge.shelf-items: Rectangle {
+                height: 40px;
+                border-radius: Theme.r-control;
+                property <bool> editing: item.group && Bridge.shelf-edit == i;
+                // Row or one of its buttons under the mouse (no flicker).
+                property <bool> hot: !self.editing && (row-ta.has-hover || xb.hovered || db.hovered || ab.hovered);
+                background: row-drop.has-drag ? Theme.accent.transparentize(70%) : self.hot ? Theme.hover : transparent;
+                DragArea {
+                    enabled: !item.group;
+                    data: Bridge.shelf-drag(i);
+                    allow-move: true;
+                    drag-image: Icons.glyph(item.is-dir ? "folder" : "documents");
+                    row-ta := TouchArea {
+                        mouse-cursor: item.group ? pointer : default;
+                        clicked => {
+                            if item.group && Bridge.shelf-edit != i { Bridge.shelf-enter(i); }
+                        }
+                        double-clicked => {
+                            if !item.group { Bridge.shelf-open-item(i); }
+                        }
+                    }
+                }
+                // Files dropped on a shelf folder go into it.
+                row-drop := DropArea {
+                    enabled: item.group;
+                    can-drop(e) => {
+                        return Bridge.can-drop-shelf-at(i, e.data) ? DragAction.move : DragAction.none;
+                    }
+                    dropped(e) => {
+                        Bridge.drop-shelf-at(i, e.data);
+                        return DragAction.move;
+                    }
+                }
+                Image {
+                    x: 6px;
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    source: Icons.glyph(item.is-dir ? "folder" : "documents");
+                    colorize: item.group ? Theme.accent : Theme.text-secondary;
+                }
+                if !(item.group && Bridge.shelf-edit == i): Text {
+                    x: 30px;
+                    y: 4px;
+                    width: parent.width - (parent.hot ? 118px : 36px);
+                    text: item.name;
+                    font-weight: item.group ? 600 : 400;
+                    overflow: elide;
+                    color: Theme.text;
+                }
+                if item.group && Bridge.shelf-edit == i: Rectangle {
+                    x: 26px;
+                    y: 2px;
+                    width: parent.width - 30px;
+                    height: 20px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                    background: Theme.field;
+                    ed := TextInput {
+                        x: 4px;
+                        width: parent.width - 8px;
+                        text: item.name;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        single-line: true;
+                        init => { self.focus(); self.select-all(); }
+                        accepted => {
+                            Bridge.shelf-rename(i, self.text);
+                            Bridge.shelf-edit = -1;
+                        }
+                        key-pressed(e) => {
+                            if e.text == Key.Escape {
+                                Bridge.shelf-edit = -1;
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        changed has-focus => {
+                            if !self.has-focus && Bridge.shelf-edit == i {
+                                Bridge.shelf-rename(i, self.text);
+                                Bridge.shelf-edit = -1;
+                            }
+                        }
+                    }
+                }
+                Text {
+                    x: 30px;
+                    y: 21px;
+                    width: parent.width - (parent.hot ? 118px : 36px);
+                    text: item.folder;
+                    overflow: elide;
+                    font-size: Theme.font-label;
+                    color: Theme.text-tertiary;
+                }
+                xb := IconButton {
+                    visible: parent.hot;
+                    x: parent.width - self.width - 2px;
+                    y: (parent.height - self.height) / 2;
+                    width: 26px;
+                    glyph: "close";
+                    icon-size: 12px;
+                    tip: item.group ? "Remove folder from shelf (files stay where they are)" : "Remove from shelf";
+                    clicked => { Bridge.shelf-remove(i); }
+                }
+                db := IconButton {
+                    visible: parent.hot;
+                    x: parent.width - 2 * self.width - 4px;
+                    y: (parent.height - self.height) / 2;
+                    width: 26px;
+                    glyph: "trash";
+                    icon-size: 13px;
+                    tip: item.group ? "Delete the files in this folder… (Shift: permanently)" : "Delete file… (Shift: permanently)";
+                    clicked => { Bridge.shelf-delete-ask(i); }
+                }
+                // Files: show in their folder. Shelf folders: rename.
+                ab := IconButton {
+                    visible: parent.hot;
+                    x: parent.width - 3 * self.width - 6px;
+                    y: (parent.height - self.height) / 2;
+                    width: 26px;
+                    glyph: item.group ? "rename" : "folder";
+                    icon-size: 13px;
+                    tip: item.group ? "Rename" : "Show in folder";
+                    clicked => {
+                        if item.group { Bridge.shelf-edit = i; } else { Bridge.shelf-reveal(i); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            ShelfButton {
+                horizontal-stretch: 1;
+                text: "Copy here";
+                primary: true;
+                enabled: Bridge.shelf-files > 0 && Bridge.shelf-here;
+                clicked => { Bridge.shelf-copy(false); }
+            }
+            ShelfButton {
+                horizontal-stretch: 1;
+                text: "Move here";
+                enabled: Bridge.shelf-files > 0 && Bridge.shelf-here;
+                clicked => { Bridge.shelf-copy(true); }
+            }
+            ShelfButton {
+                width: 56px;
+                text: "Clear";
+                enabled: Bridge.shelf-items.length > 0;
+                clicked => { Bridge.shelf-clear(); }
+            }
+        }
+    }
+}
+
+// Shelf 🗑: Recycle Bin by default; tick the box to delete for good.
+component DlgButton inherits Rectangle {
+    in property <string> text;
+    in property <color> fill: transparent;
+    in property <color> ink: Theme.text;
+    callback clicked();
+    height: 32px;
+    width: max(92px, label.preferred-width + 28px);
+    border-radius: Theme.r-control;
+    background: ta.pressed ? self.fill.darker(15%) : ta.has-hover ? self.fill.brighter(8%) : self.fill;
+    border-width: self.fill == transparent ? 1px : 0px;
+    border-color: Theme.border;
+    label := Text {
+        text: root.text;
+        font-weight: 600;
+        color: root.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ShelfDeleteDialog inherits Rectangle {
+    callback closed();
+    background: #00000066;
+    property <bool> perm: Bridge.shelf-del-perm;
+
+    function cancel() {
+        Bridge.shelf-del-open = false;
+        root.closed();
+    }
+    function confirm() {
+        Bridge.shelf-delete(Bridge.shelf-del-index, Bridge.shelf-del-perm);
+        root.closed();
+    }
+
+    TouchArea {
+        clicked => { root.cancel(); }
+    }
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if e.text == Key.Return {
+                root.confirm();
+                return accept;
+            }
+            if e.text == " " {
+                Bridge.shelf-del-perm = !Bridge.shelf-del-perm;
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    panel := Rectangle {
+        width: min(400px, parent.width - 48px);
+        height: col.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 3;
+        border-radius: 14px;
+        background: Theme.window;
+        border-width: 1px;
+        border-color: root.perm ? Theme.danger.transparentize(50%) : Theme.border;
+        drop-shadow-blur: 30px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000077;
+
+        TouchArea { }
+
+        col := VerticalLayout {
+            padding: 20px;
+            spacing: 16px;
+            HorizontalLayout {
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 40px;
+                        height: 40px;
+                        border-radius: 20px;
+                        background: root.perm ? Theme.danger.transparentize(80%) : Theme.field;
+                        Image {
+                            width: 18px;
+                            height: 18px;
+                            source: Icons.glyph("trash");
+                            colorize: root.perm ? Theme.danger : Theme.text-secondary;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    alignment: center;
+                    Text {
+                        text: Bridge.shelf-del-index < 0
+                            ? (root.perm ? "Delete all permanently?" : "Move all to the Recycle Bin?")
+                            : (root.perm ? "Delete permanently?" : "Move to the Recycle Bin?");
+                        font-size: 15px;
+                        font-weight: 650;
+                        color: root.perm ? Theme.danger : Theme.text;
+                    }
+                    Text {
+                        text: Bridge.shelf-del-name;
+                        overflow: elide;
+                        font-size: Theme.font-small;
+                        color: Theme.text-secondary;
+                    }
+                }
+            }
+            if Bridge.shelf-del-list != "": Rectangle {
+                border-radius: 8px;
+                background: Theme.field;
+                height: names.preferred-height + 16px;
+                names := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: Bridge.shelf-del-list;
+                    overflow: elide;
+                    font-size: Theme.font-small;
+                    color: Theme.text-secondary;
+                }
+            }
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: cb-ta.has-hover ? Theme.hover : Theme.field;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 18px;
+                            height: 18px;
+                            border-radius: 5px;
+                            border-width: root.perm ? 0px : 1.5px;
+                            border-color: Theme.text-tertiary;
+                            background: root.perm ? Theme.danger : transparent;
+                            if root.perm: Image {
+                                width: 12px;
+                                height: 12px;
+                                source: Icons.glyph("check");
+                                colorize: #ffffff;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Delete permanently (can't be undone)";
+                        vertical-alignment: center;
+                        font-size: Theme.font-small;
+                        color: root.perm ? Theme.danger : Theme.text;
+                    }
+                }
+                cb-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Bridge.shelf-del-perm = !Bridge.shelf-del-perm; }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                DlgButton {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                DlgButton {
+                    text: root.perm ? "Delete Forever" : "Move to Recycle Bin";
+                    fill: root.perm ? Theme.danger : Theme.accent;
+                    ink: #ffffff;
+                    clicked => { root.confirm(); }
+                }
+            }
+        }
+    }
+}

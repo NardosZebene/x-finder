@@ -291,6 +291,26 @@ export component FileList inherits Rectangle {
     public function scroll-top() {
         list.content-y = 0px;
     }
+
+    // Shown from outside ("Show in folder"): mid-list, unless already well in view.
+    public function center-row(row: int) {
+        if row < 0 {
+            return;
+        }
+        let top = row * Theme.row-height;
+        if top >= -list.content-y + Theme.row-height && top + 2 * Theme.row-height <= -list.content-y + list.visible-height {
+            return;
+        }
+        let total = Bridge.files.length * Theme.row-height;
+        list.content-y = -max(0px, min(top - (list.visible-height - Theme.row-height) / 2, total - list.visible-height));
+    }
+    // Window position just under a row (Alt+T tag strip).
+    public pure function anchor-x(row: int) -> length {
+        return root.absolute-position.x + 34px;
+    }
+    public pure function anchor-y(row: int) -> length {
+        return root.absolute-position.y + header.height + list.content-y + (row + 1) * Theme.row-height + 4px;
+    }
     out property <length> rows-top: header.height;
     // Drag-select box: scroll offset, and scrolling while dragging past an edge.
     out property <length> scroll-y: list.content-y;

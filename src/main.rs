@@ -13,6 +13,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Optional start folder: `finder-rs C:\some\folder` (also how Windows
     // opens folders when this is the default file explorer).
     let arg = std::env::args().nth(1).map(|a| a.trim().trim_matches('"').to_string());
+    finder_rs::core::explorer_catch::log(&format!("start {arg:?}"));
     // Started at sign-in for the "open X Finder" key: wait hidden.
     let hidden = arg.as_deref() == Some("--hidden");
     if hidden && app::instance::is_running() {
@@ -31,21 +32,24 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = std::process::Command::new("explorer.exe").arg(a).spawn();
         return Ok(());
     }
-    // An app's "Show in folder": goes through Explorer, which selects the
-    // file, and comes back here (see explorer_catch).
-    let relay = arg.as_deref().and_then(app::instance::shown_by_app);
+    // An app's "Show in folder": for a moment this process poses as an
+    // Explorer window on that folder, so Windows tells it which file to
+    // select. No Explorer window opens (see app/shell_window.rs).
+    #[cfg(windows)]
+    let arg = match arg.as_deref().and_then(app::instance::shown_by_app) {
+        Some(dir) => match app::shell_window::catch_selection(&dir, std::time::Duration::from_millis(600)) {
+            Some(name) => Some(format!("/select,{}", dir.join(name).display())),
+            None => arg,
+        },
+        None => arg,
+    };
     // Already running and given a folder: it opens as a tab in that window.
     if let Some(a) = &arg
         && std::env::var_os("FINDER_SNAPSHOT").is_none()
-        && app::instance::forward_to_running(&match &relay {
-            Some(d) => format!("--relay,{}", d.display()),
-            None => a.clone(),
-        })
+        && app::instance::forward_to_running(a)
     {
+        finder_rs::core::explorer_catch::log("forwarded");
         return Ok(());
-    }
-    if let Some(d) = relay {
-        finder_rs::core::explorer_catch::relay(d, false);
     }
     // A folder, or a file (its folder opens with it selected).
     let (start, select) = app::instance::start_from_arg(arg.as_deref());

@@ -1,4 +1,4 @@
-//! Command palette (Ctrl+Shift+P) and quick jump (Ctrl+G) for keyboard users.
+//! Command palette (Ctrl+K) and quick jump (Ctrl+G) for keyboard users.
 //!
 //! One box, three kinds of entries:
 //! - typed commands:  `mkdir a, b`  `touch x.txt, y.html`  `cd docs`
@@ -377,6 +377,56 @@ fn replace_ci(name: &str, find: &str, with: &str) -> String {
     out
 }
 
+/// Filter chip of a palette result: 1 folder, 2 document, 3 image, 4 video,
+/// 5 audio, 0 other.
+fn kind_of(p: &Path, is_dir: bool) -> i32 {
+    if is_dir {
+        return 1;
+    }
+    let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = finder_rs::core::format::extension(&name);
+    match finder_rs::core::format::ext_icon(ext) {
+        Some("text" | "pdf" | "office") => 2,
+        Some("image") => 3,
+        Some("video") => 4,
+        Some("audio") => 5,
+        _ if matches!(ext, "epub" | "html" | "htm") => 2,
+        _ if matches!(ext, "flv" | "ts") => 4,
+        _ => 0,
+    }
+}
+
+/// Names under `dir` (to `depth` levels, at most `cap` looked at) that
+/// match `needle`: (score, path, is folder).
+fn children_matching(dir: &Path, needle: &str, depth: u32, cap: usize) -> Vec<(i32, PathBuf, bool)> {
+    let mut out = Vec::new();
+    let mut seen = 0usize;
+    let mut stack = vec![(dir.to_path_buf(), 1u32)];
+    while let Some((d, level)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > cap {
+                return out;
+            }
+            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('$') || name.eq_ignore_ascii_case("desktop.ini") {
+                continue;
+            }
+            let p = e.path();
+            if let Some(s) = score(&name, needle) {
+                // Closer to the folder ranks higher.
+                out.push((s + 100 - level as i32 * 10, p.clone(), is_dir));
+            }
+            if is_dir && level < depth {
+                stack.push((p, level + 1));
+            }
+        }
+    }
+    out
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -391,6 +441,8 @@ impl App {
         b.set_palette_open(true);
         HISTORY_POS.with(|h| h.set(None));
         b.set_palette_browsing(false);
+        b.set_palette_kind(0);
+        b.set_palette_where(0);
         self.absorb_opened();
         refresh_win_recent();
         b.set_palette_fill_serial(b.get_palette_fill_serial() + 1);
@@ -422,6 +474,21 @@ impl App {
     pub(super) fn absorb_opened(&mut self) {
         for p in super::take_opened() {
             self.remember_file(&p);
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(dir) = p.parent()
+                && finder_rs::core::episodes::is_episode(&name)
+            {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                self.settings.last_opened.insert(super::folder_key(dir), (name, now));
+                finder_rs::core::episodes::opened(&mut self.settings.watch_log, &p);
+                // Keep the list small.
+                while self.settings.last_opened.len() > 300 {
+                    let oldest = self.settings.last_opened.iter().min_by_key(|(_, v)| v.1).map(|(k, _)| k.clone());
+                    if let Some(k) = oldest {
+                        self.settings.last_opened.remove(&k);
+                    }
+                }
+            }
         }
     }
 
@@ -456,12 +523,64 @@ impl App {
     }
 
     fn file_item(&self, p: &Path) -> PaletteItem {
+        // Size · date on the right.
+        let meta = std::fs::metadata(p).ok();
+        let right = meta
+            .map(|m| {
+                let size = finder_rs::core::format::size(m.len());
+                let date = m
+                    .modified()
+                    .ok()
+                    .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%-d %b %Y").to_string())
+                    .unwrap_or_default();
+                format!("{size} · {date}")
+            })
+            .unwrap_or_default();
         PaletteItem {
             title: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
             detail: p.parent().map(|d| d.display().to_string()).unwrap_or_default().into(),
-            shortcut: "".into(),
-            icon: "documents".into(),
+            shortcut: right.into(),
+            icon: match kind_of(p, false) {
+                3 => "pictures",
+                4 => "videos",
+                5 => "music",
+                _ => "documents",
+            }
+            .into(),
         }
+    }
+
+    /// Tab: the highlighted row's text goes into the box, to edit or extend.
+    pub(super) fn palette_complete(&mut self, index: usize) {
+        let Some(ui) = self.ui() else { return };
+        let b = ui.global::<Bridge>();
+        let typed = b.get_palette_text().to_string();
+        let Some(action) = self.palette_actions.get(index).cloned() else { return };
+        // A folder keeps the verb typed before it ("cd ", "move to "…).
+        let with_verb = |path: String| match split_verb(typed.trim()) {
+            Some((v, _)) if v != "!" => format!("{v} {path}"),
+            _ => path,
+        };
+        let text = match action {
+            PAction::Line(l) => l,
+            PAction::Fill(t) if !t.is_empty() => t,
+            PAction::Goto(p) => {
+                let mut s = p.display().to_string();
+                if !s.ends_with('\\') {
+                    s.push('\\');
+                }
+                with_verb(s)
+            }
+            PAction::OpenFile(p) => with_verb(p.display().to_string()),
+            _ => slint::Model::row_data(&b.get_palette_items(), index).map(|r| r.title.to_string()).unwrap_or(typed.clone()),
+        };
+        if text == typed {
+            return;
+        }
+        self.history_stop();
+        b.set_palette_text(text.as_str().into());
+        b.set_palette_fill_serial(b.get_palette_fill_serial() + 1);
+        self.palette_changed(&text);
     }
 
     /// Ctrl+Enter: a file is shown in its folder instead of opened.
@@ -523,6 +642,7 @@ impl App {
             icon: icon.into(),
         };
         let t = text.trim();
+        let mut filter_counts: Option<[i32; 6]> = None;
 
         if let Some(answer) = calc::eval(t) {
             rows.push((item(format!("= {answer}"), "Enter copies the answer".into(), "Enter", "more"), PAction::Copy(answer)));
@@ -678,12 +798,49 @@ impl App {
                     ));
                 }
             }
-            for (s, p) in self.folder_matches(t, MAX_ROWS) {
-                scored.push((s, item(self.loc_title(&Location::Dir(p.clone())), p.display().to_string(), "", "folder"), PAction::Goto(p)));
+            // Folders and files, through the filter chips.
+            let (kind, here_only) = self.ui().map_or((0, false), |ui| {
+                let b = ui.global::<Bridge>();
+                (b.get_palette_kind(), b.get_palette_where() == 1)
+            });
+            let mut hits: Vec<(i32, PathBuf, bool)> = self
+                .folder_matches(t, 60)
+                .into_iter()
+                .map(|(s, p)| (s, p, true))
+                .chain(self.file_matches(t, 60).into_iter().map(|(s, p)| (s, p, false)))
+                .collect();
+            if here_only {
+                let Some(d) = here.clone() else { hits.clear(); return self.palette_show_rows(rows, [0; 6], true) };
+                hits.retain(|(_, p, _)| p.starts_with(&d) && p != &d);
+                // What's in this folder (and one level down) too.
+                let mut seen: std::collections::HashSet<String> = hits.iter().map(|h| h.1.to_string_lossy().to_lowercase()).collect();
+                for (s, p, dir) in children_matching(&d, t, 2, 4000) {
+                    if seen.insert(p.to_string_lossy().to_lowercase()) {
+                        hits.push((s, p, dir));
+                    }
+                }
             }
-            for (s, p) in self.file_matches(t, MAX_ROWS) {
-                scored.push((s, self.file_item(&p), PAction::OpenFile(p)));
+            let mut counts = [0i32; 6];
+            for h in &hits {
+                counts[0] += 1;
+                let k = kind_of(&h.1, h.2);
+                if k > 0 {
+                    counts[k as usize] += 1;
+                }
             }
+            if kind != 0 || here_only {
+                // Filtering: only folders/files.
+                scored.clear();
+            }
+            hits.retain(|h| kind == 0 || kind_of(&h.1, h.2) == kind);
+            for (s, p, dir) in hits {
+                if dir {
+                    scored.push((s, item(self.loc_title(&Location::Dir(p.clone())), p.display().to_string(), "", "folder"), PAction::Goto(p)));
+                } else {
+                    scored.push((s, self.file_item(&p), PAction::OpenFile(p)));
+                }
+            }
+            filter_counts = Some(counts);
             // A typed path that exists: go straight there.
             if let Some(Location::Dir(p)) = location::parse_user_input(t)
                 && p.is_dir()
@@ -692,6 +849,9 @@ impl App {
             }
             scored.sort_by(|a, b| b.0.cmp(&a.0));
             rows.extend(scored.into_iter().map(|(_, i, a)| (i, a)));
+            if rows.is_empty() && filter_counts.is_some_and(|_| kind != 0 || here_only) {
+                rows.push((item(format!("No match for “{t}” with this filter"), "Ctrl+1 shows everything · Ctrl+7 Everywhere / This folder".into(), "", "info"), PAction::Fill(t.to_string())));
+            }
             if rows.is_empty() {
                 rows.push((item(format!("No match for “{t}”"), "Try: mkdir · touch · cd · select · tag · !command · 2+3".into(), "", "info"), PAction::Fill(String::new())));
             }
@@ -713,6 +873,11 @@ impl App {
                 rows.insert(at + k, (item(c.clone(), "Run again (from history)".into(), "", "recent"), PAction::Line(c)));
             }
         }
+        let shown = filter_counts.is_some();
+        self.palette_show_rows(rows, filter_counts.unwrap_or_default(), shown);
+    }
+
+    fn palette_show_rows(&mut self, mut rows: Vec<(PaletteItem, PAction)>, counts: [i32; 6], chips: bool) {
         // Command output below the list needs the room.
         rows.truncate(if self.cmd_output_shown() { 4 } else { MAX_ROWS });
         let Some(ui) = self.ui() else { return };
@@ -721,6 +886,8 @@ impl App {
         self.palette_actions = rows.into_iter().map(|(_, a)| a).collect();
         b.set_palette_items(ModelRc::new(VecModel::from(items)));
         b.set_palette_index(0);
+        b.set_palette_counts(ModelRc::new(VecModel::from(counts.to_vec())));
+        b.set_palette_chips(chips || b.get_palette_kind() != 0 || b.get_palette_where() != 0);
     }
 
     /// Up (`older`) / Down through the commands typed before, like a terminal.

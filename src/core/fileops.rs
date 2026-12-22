@@ -22,7 +22,7 @@ pub enum Op {
     /// Move to the Recycle Bin.
     Recycle { sources: Vec<PathBuf> },
     /// Delete permanently (Windows asks for confirmation).
-    Delete { sources: Vec<PathBuf> },
+    Delete { sources: Vec<PathBuf>, quiet: bool },
     Rename { source: PathBuf, new_name: String },
 }
 
@@ -35,7 +35,7 @@ impl Op {
             Op::Move { sources, .. } => format!("Moved {}", n(sources)),
             Op::Duplicate { sources } => format!("Duplicated {}", n(sources)),
             Op::Recycle { sources } => format!("Moved {} to the Recycle Bin", n(sources)),
-            Op::Delete { sources } => format!("Deleted {}", n(sources)),
+            Op::Delete { sources, .. } => format!("Deleted {}", n(sources)),
             Op::Rename { new_name, .. } => format!("Renamed to “{new_name}”"),
         }
     }
@@ -98,7 +98,7 @@ mod imp {
     use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
     use windows::Win32::UI::Shell::{
-        DROPFILES, DragQueryFileW, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD,
+        DROPFILES, DragQueryFileW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD,
         FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation, HDROP, IFileOperation,
         IFileOperationProgressSink, IShellItem, SHCreateItemFromParsingName, SHOP_FILEPATH, SHObjectProperties,
     };
@@ -119,6 +119,8 @@ mod imp {
             let base = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT | FOFX_ADDUNDORECORD;
             let flags = match op {
                 Op::Recycle { .. } => base | FOFX_RECYCLEONDELETE,
+                // Quiet: X Finder already asked (shelf delete popup).
+                Op::Delete { quiet: true, .. } => FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT,
                 Op::Delete { .. } => FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT,
                 Op::Duplicate { .. } => base | FOF_RENAMEONCOLLISION,
                 // Copying into the folder the files are already in makes copies.
@@ -147,7 +149,7 @@ mod imp {
                         fo.CopyItem(&item(s)?, &item(parent)?, PCWSTR::null(), no_sink).map_err(msg)?;
                     }
                 }
-                Op::Recycle { sources } | Op::Delete { sources } => {
+                Op::Recycle { sources } | Op::Delete { sources, .. } => {
                     for s in sources {
                         fo.DeleteItem(&item(s)?, no_sink).map_err(msg)?;
                     }

@@ -165,6 +165,24 @@ export component IconGrid inherits Rectangle {
         list.content-y = 0px;
     }
 
+    public function center-row(index: int) {
+        if index < 0 {
+            return;
+        }
+        let top = floor(index / root.cols) * Theme.tile-height;
+        if top >= -list.content-y && top + Theme.tile-height <= -list.content-y + list.visible-height {
+            return;
+        }
+        list.content-y = -max(0px, min(top - (list.visible-height - Theme.tile-height) / 2, root.rows * Theme.tile-height - list.visible-height));
+    }
+
+    public pure function anchor-x(index: int) -> length {
+        return list.absolute-position.x + root.pad + Math.mod(index, root.cols) * Theme.tile-width;
+    }
+    public pure function anchor-y(index: int) -> length {
+        return list.absolute-position.y + list.content-y + (floor(index / root.cols) + 1) * Theme.tile-height + 2px;
+    }
+
     public pure function page-rows() -> int {
         return max(1, floor(list.visible-height / Theme.tile-height) - 1);
     }

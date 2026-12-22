@@ -59,10 +59,10 @@ fn drive_icon(kind: u8, name: &str) -> &'static str {
 pub(super) fn build_places(settings: &Settings, volumes: &HashMap<String, VolumeInfo>) -> Vec<Place> {
     let known: Vec<(&str, &'static str, PathBuf)> =
         KNOWN.iter().filter_map(|(l, i, kf)| sys::known_folder(*kf).map(|p| (*l, *i, p))).collect();
-    let header = |label: &str| Place { label: label.into(), icon: "", loc: None, favorite: false, tag: -1 };
+    let header = |label: &str| Place { label: label.into(), icon: "", loc: None, favorite: false, tag: -1, shelf: false };
     let mut places = vec![header("Favorites")];
     if settings.show_recents {
-        places.push(Place { label: "Recents".into(), icon: "recent", loc: Some(Location::Recent), favorite: false, tag: -1 });
+        places.push(Place { label: "Recents".into(), icon: "recent", loc: Some(Location::Recent), favorite: false, tag: -1, shelf: false });
     }
     let favs: Vec<PathBuf> = match &settings.favorites {
         Some(list) => list.clone(),
@@ -73,7 +73,7 @@ pub(super) fn build_places(settings: &Settings, volumes: &HashMap<String, Volume
             Some((l, i, _)) => (l.to_string(), *i),
             None => (Location::Dir(p.clone()).title(), "folder"),
         };
-        places.push(Place { label, icon, loc: Some(Location::Dir(p)), favorite: true, tag: -1 });
+        places.push(Place { label, icon, loc: Some(Location::Dir(p)), favorite: true, tag: -1, shelf: false });
     }
     places.push(header("Locations"));
     places.push(Place {
@@ -82,6 +82,7 @@ pub(super) fn build_places(settings: &Settings, volumes: &HashMap<String, Volume
         loc: Some(Location::Computer),
         favorite: false,
         tag: -1,
+        shelf: false,
     });
     for d in sys::drives() {
         places.push(Place {
@@ -90,11 +91,16 @@ pub(super) fn build_places(settings: &Settings, volumes: &HashMap<String, Volume
             loc: Some(Location::Dir(PathBuf::from(format!("{}\\", d.name)))),
             favorite: false,
             tag: -1,
+            shelf: false,
         });
     }
     if settings.show_trash {
-        places.push(Place { label: "Recycle Bin".into(), icon: "trash", loc: Some(Location::Trash), favorite: false, tag: -1 });
+        places.push(Place { label: "Recycle Bin".into(), icon: "trash", loc: Some(Location::Trash), favorite: false, tag: -1, shelf: false });
     }
+    // Opens the shelf (and takes files dropped on it).
+    let n = finder_rs::core::shelf::total(settings);
+    let label = if n == 0 { "Shelf".to_string() } else { format!("Shelf ({n})") };
+    places.push(Place { label, icon: "shelf", loc: None, favorite: false, tag: -1, shelf: true });
     places.push(header("Tags"));
     for i in 0..tags::COLORS {
         places.push(Place {
@@ -103,6 +109,7 @@ pub(super) fn build_places(settings: &Settings, volumes: &HashMap<String, Volume
             loc: Some(Location::Tag(i as u8)),
             favorite: false,
             tag: i as i32,
+            shelf: false,
         });
     }
     places

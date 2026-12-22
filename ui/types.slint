@@ -56,6 +56,15 @@ export struct Crumb {
     label: string,
 }
 
+// A file gathered on the shelf.
+export struct ShelfItem {
+    name: string,
+    folder: string,
+    is-dir: bool,
+    // A shelf folder (`folder` says how many items).
+    group: bool,
+}
+
 export struct SidebarItem {
     label: string,
     icon: string,
@@ -80,6 +89,17 @@ export struct PcCard {
 
 export struct TabItem {
     title: string,
+    // Small, first in the bar.
+    pinned: bool,
+    // In a folded tab group.
+    hidden: bool,
+    group-id: int,
+    // Group colour index (-1: no group).
+    group-color: int,
+    // First tab of its group: the group's chip goes before it.
+    group-start: bool,
+    group-name: string,
+    group-collapsed: bool,
 }
 
 // One pane of a split layout (a tab shown side by side with others).
@@ -125,6 +145,13 @@ export struct PaletteItem {
     title: string,
     detail: string,
     shortcut: string,
+    icon: string,
+}
+
+// A file inside a zip (preview).
+export struct ZipRow {
+    name: string,
+    size: string,
     icon: string,
 }
 

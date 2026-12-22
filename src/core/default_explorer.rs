@@ -11,6 +11,10 @@ use std::path::Path;
 /// Classes whose "open" we take over.
 const CLASSES: [&str; 2] = ["Directory", "Drive"];
 
+/// Also taken: "Folder" covers what apps open through the shell ("Show in
+/// folder", desktop folders…) and Windows checks it before Directory.
+const FOLDER_VERBS: [&str; 2] = ["open", "explore"];
+
 /// The "This PC / Quick access" object Win+E opens; its `opennewwindow`
 /// verb is what the shortcut runs.
 const WIN_E: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
@@ -209,8 +213,10 @@ fn is_default_for(exe: &Path) -> bool {
         let want = command_line(exe).to_lowercase();
         let win_e = imp::get_string(&format!("{WIN_E}\\shell\\opennewwindow\\command"), None)
             .is_some_and(|v| v.to_lowercase() == win_e_command(exe).to_lowercase());
+        // Any of them (another explorer may have taken the rest), so the
+        // switch shows "on" and turning it off cleans up.
         win_e
-            && CLASSES.iter().all(|c| {
+            || CLASSES.iter().any(|c| {
                 imp::get_string(&format!("Software\\Classes\\{c}\\shell\\open\\command"), None)
                     .is_some_and(|v| v.to_lowercase() == want)
             })
@@ -250,6 +256,23 @@ pub fn set_default(exe: &Path, on: bool) -> Result<(), String> {
                     if imp::get_string(&shell, None).as_deref() == Some("open") {
                         imp::delete_value(&shell, None);
                     }
+                }
+            }
+        }
+        // Folder: open and explore.
+        for v in FOLDER_VERBS {
+            let key = format!("Software\\Classes\\Folder\\shell\\{v}");
+            if on {
+                imp::set_string(&format!("{key}\\command"), None, &command_line(exe))?;
+                imp::set_string(&format!("{key}\\command"), Some("DelegateExecute"), "")?;
+            } else {
+                let name = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let ours = imp::get_string(&format!("{key}\\command"), None).is_some_and(|v| {
+                    let v = v.to_lowercase();
+                    v.contains("finder-rs") || v.contains("x finder") || (!name.is_empty() && v.contains(&name))
+                });
+                if ours {
+                    imp::delete_tree(&key);
                 }
             }
         }

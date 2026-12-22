@@ -51,7 +51,9 @@ impl App {
                 tabs.push(k);
             }
         }
-        TabGroup { name: String::new(), tabs, active, shortcut: 0 }
+        let mut g = TabGroup { name: String::new(), tabs, active, shortcut: 0, ..Default::default() };
+        self.tabs_extra(&mut g);
+        g
     }
 
     /// "Save Tabs as Group…": asks for a name and an optional shortcut,
@@ -69,7 +71,7 @@ impl App {
         b.set_rename_group(true);
         b.set_rename_shortcut(free);
         b.set_renaming(true);
-        self.rename_target = Some(RenameTarget { path: PathBuf::new(), tag: None, group: true });
+        self.rename_target = Some(RenameTarget { path: PathBuf::new(), tag: None, group: true, live_group: None });
     }
 
     /// Saves the open tabs; a group with the same name is replaced (that is
@@ -138,6 +140,7 @@ impl App {
         for i in 0..self.tabs.len() {
             self.start_load(i);
         }
+        self.restore_tabs_extra(group);
         self.active = usize::MAX; // force a full switch
         self.activate(group.active.min(self.tabs.len() - 1));
         true

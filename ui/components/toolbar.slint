@@ -239,7 +239,7 @@ export component Toolbar inherits Rectangle {
         }
         if !Layout.compact: IconButton {
             glyph: "terminal";
-            tip: "Command palette (Ctrl+Shift+P)";
+            tip: "Command palette (Ctrl+K)";
             clicked => { Bridge.palette-show(""); }
         }
         if !root.squeeze: IconButton {

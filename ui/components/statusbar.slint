@@ -2,10 +2,83 @@ import { Theme } from "../theme.slint";
 import { Bridge } from "../bridge.slint";
 import { Icons } from "../icons.slint";
 import { Slider } from "std-widgets.slint";
+import { TipSource } from "controls.slint";
+
+// "▶ Last watched: Courses › Editing › 04 Cuts · 2:48". As wide as the
+// preview pane; when it doesn't fit the folders give way first, then the
+// name; the time always shows. Hover: the full path.
+component EpisodeLine inherits Rectangle {
+    in property <length> max-w;
+    property <bool> has-folders: Bridge.episode-folders != "";
+    property <length> lead-w: lead.preferred-width;
+    property <length> at-w: at.preferred-width;
+    property <length> sep-w: root.has-folders ? sep.preferred-width : 0px;
+    property <length> room: max(0px, root.max-w - root.lead-w - root.at-w);
+    property <length> name-w: min(name.preferred-width, max(0px, root.room - (root.has-folders ? 48px + root.sep-w : 0px)));
+    property <length> folders-w: root.has-folders ? min(folders.preferred-width, max(0px, root.room - root.name-w - root.sep-w)) : 0px;
+    width: root.lead-w + root.folders-w + root.sep-w + root.name-w + root.at-w;
+    lead := Text {
+        x: 0px;
+        height: parent.height;
+        text: "▶  Last watched:  ";
+        vertical-alignment: center;
+        font-size: Theme.font-label;
+        color: Theme.text-tertiary;
+    }
+    folders := Text {
+        x: root.lead-w;
+        width: root.folders-w;
+        height: parent.height;
+        text: Bridge.episode-folders;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Theme.font-label;
+        color: Theme.text-tertiary;
+    }
+    sep := Text {
+        x: root.lead-w + root.folders-w;
+        height: parent.height;
+        visible: root.has-folders;
+        text: "  ›  ";
+        vertical-alignment: center;
+        font-size: Theme.font-label;
+        color: Theme.text-tertiary;
+    }
+    name := Text {
+        x: root.lead-w + root.folders-w + root.sep-w;
+        width: root.name-w;
+        height: parent.height;
+        text: Bridge.episode-name;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Theme.font-label;
+        font-weight: 600;
+        color: Theme.text-secondary;
+    }
+    at := Text {
+        x: root.lead-w + root.folders-w + root.sep-w + root.name-w;
+        height: parent.height;
+        text: Bridge.episode-at;
+        vertical-alignment: center;
+        font-size: Theme.font-label;
+        color: Theme.text-tertiary;
+    }
+    tip-ta := TouchArea {
+        TipSource {
+            width: parent.width;
+            height: parent.height;
+            tip: Bridge.episode-tip;
+            hovering: tip-ta.has-hover;
+            above: true;
+        }
+    }
+}
 
 export component StatusBar inherits Rectangle {
     height: 26px;
     background: Theme.toolbar;
+    // Widest the right-hand note may be: the preview pane's width.
+    in property <length> right-max: 420px;
 
     Rectangle {
         y: 0px;
@@ -60,15 +133,42 @@ export component StatusBar inherits Rectangle {
             text: Bridge.status-right;
             vertical-alignment: center;
             horizontal-alignment: right;
+            overflow: elide;
+            // Never wider than the preview pane above it.
+            max-width: root.right-max;
             font-size: Theme.font-label;
-            color: Theme.text-tertiary;
+            color: Bridge.status-tip != "" ? Theme.text-secondary : Theme.text-tertiary;
+            tip-ta0 := TouchArea {
+                TipSource {
+                    width: parent.width;
+                    height: parent.height;
+                    tip: Bridge.status-tip;
+                    hovering: tip-ta0.has-hover;
+                    above: true;
+                }
+            }
         }
         if Math.mod(Bridge.status-serial, 2) == 1: Text {
             text: Bridge.status-right;
             vertical-alignment: center;
             horizontal-alignment: right;
+            overflow: elide;
+            // Never wider than the preview pane above it.
+            max-width: root.right-max;
             font-size: Theme.font-label;
-            color: Theme.text-tertiary;
+            color: Bridge.status-tip != "" ? Theme.text-secondary : Theme.text-tertiary;
+            tip-ta1 := TouchArea {
+                TipSource {
+                    width: parent.width;
+                    height: parent.height;
+                    tip: Bridge.status-tip;
+                    hovering: tip-ta1.has-hover;
+                    above: true;
+                }
+            }
+        }
+        if Bridge.episode-show: EpisodeLine {
+            max-w: root.right-max;
         }
     }
 }

@@ -56,7 +56,13 @@ Press **Space** for **Quick Look**, or keep the preview pane open while you move
 - **Search as you type** – searches the folder and all its subfolders, with filters like
   `pdf:`, `kind:image`, `size:>5mb`, `modified:week`, and **search inside files** with
   `content:"words"` (works in PDF, Word, PowerPoint, Excel and text files).
-- **Colour tags** – tag files and folders; tags travel with the file.
+- **Colour tags** – tag files and folders; tags travel with the file. **Alt+T** opens a colour picker.
+- **Shelf** – gather files from any folder with **Ctrl+S**, sort them into shelf folders
+  ("Letters", "Meeting"), then Copy here / Move here all at once (shelf folders become real folders).
+- **Pinned tabs and tab groups** – pin tabs (they survive a restart) and fold tab groups like a browser.
+- **Last watched** – the status bar shows the episode you last watched in a folder (PotPlayer, VLC
+  or X Finder), so you know where to continue.
+- **Preview more** – EPUB books, the file list inside zips, HTML pages, and big program icons.
 - **Type to select** – type a name to jump to it; press the same letter again (h, h, h…) to cycle through matches.
 - **Open in VS Code** – right-click a folder or file (shown when VS Code is installed).
 - **Your own keyboard shortcuts** – give any action the key you like (Settings → Customize shortcuts),
@@ -65,9 +71,11 @@ Press **Space** for **Quick Look**, or keep the preview pane open while you move
 
 <img src="docs/screenshots/folder-sizes.png" alt="Folder sizes in Program Files">
 
-### Command palette (Ctrl+Shift+P)
+### Command palette (Ctrl+K)
 
-Type commands instead of clicking through menus, jump to folders and files you used before, and press ↑ for earlier commands:
+Type commands instead of clicking through menus, jump to folders and files you used before, and press ↑ for earlier commands.
+Filter results with chips (All · Folders · Documents · Images · Video · Audio, **Ctrl+1…6**) and search
+Everywhere or just This folder (**Ctrl+7**):
 
 ```text
 mkdir invoices, receipts          create folders
@@ -92,7 +100,7 @@ naro                              find a file you opened before (Ctrl+Enter show
 
 Turn on **Settings → Use as the default file explorer** and Win+E, folder shortcuts and
 "Show in folder" from other apps (browsers, Telegram, media players…) open in X Finder, with the
-right file selected. Turn it off at any time to go back to Windows Explorer.
+right file selected, without an Explorer window flashing up first. Turn it off at any time to go back to Windows Explorer.
 
 ## Download
 
@@ -112,7 +120,9 @@ Settings are stored in `%APPDATA%\finder-rs`. To remove X Finder, turn off "defa
 | Key | Action |
 |---|---|
 | **Space** | Quick Look (arrows move to the next file, Esc closes) |
-| **Ctrl+Shift+P** | Command palette |
+| **Ctrl+K** (or Ctrl+Shift+P) | Command palette |
+| **Ctrl+S** | Add the selection to the shelf |
+| **Alt+T** | Tag colour picker |
 | **Ctrl+G** | Jump to a folder you visited |
 | **Ctrl+1 / 2 / 3 / 4** | List / Icons / Columns / Gallery |
 | **Ctrl+P** | Preview pane |

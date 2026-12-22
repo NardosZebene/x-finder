@@ -539,6 +539,7 @@ impl FileModel {
         self.total_bytes.set(None);
 
         // Take the old entry out of the sorted lists.
+        let mut gone_row = None;
         if let Some(idx) = existing {
             let removed_row = {
                 let mut order = self.order.borrow_mut();
@@ -555,6 +556,7 @@ impl FileModel {
             if let Some(r) = removed_row {
                 self.notify.row_removed(r, 1);
             }
+            gone_row = removed_row;
         }
 
         let idx = {
@@ -585,7 +587,21 @@ impl FileModel {
 
         let Some(idx) = idx else {
             if existing.is_some() && self.cursor.get() == existing {
-                self.cursor.set(None);
+                // Deleting with the keyboard: the item that takes its place
+                // (the one before, at the end) becomes current, and selected
+                // when nothing else is, so Delete can go on.
+                let next_row = gone_row.and_then(|r| {
+                    let n = self.view.borrow().len();
+                    (n > 0).then(|| r.min(n - 1))
+                });
+                let next = next_row.and_then(|r| self.view.borrow().get(r).copied());
+                self.cursor.set(next);
+                self.anchor.set(next);
+                if let Some(r) = next_row
+                    && self.selected_count() == 0
+                {
+                    self.select_only(r);
+                }
             }
             return;
         };

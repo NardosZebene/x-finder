@@ -112,8 +112,34 @@ pub struct Settings {
     pub command_history: Vec<String>,
     /// Files opened from X Finder, most recent first (found by the palette).
     pub recent_files: Vec<String>,
+    /// Files gathered on the shelf (copied or moved somewhere together).
+    pub shelf: Vec<String>,
+    /// The shelf's X was pressed: Ctrl+S adds quietly until the
+    /// sidebar's Shelf entry opens it again.
+    pub shelf_quiet: bool,
+    /// Recently closed tabs (Ctrl+Shift+T, tab history), newest first.
+    pub closed_tabs: Vec<String>,
     /// Reopen the tabs that were open when the window closed.
     pub restore_tabs: bool,
+    /// Opening a folder selects the episode last watched there (VLC,
+    /// PotPlayer, X Finder) and names it in the status bar.
+    pub remember_episode: bool,
+    /// HTML preview: 0 page picture (Edge), 1 text, 2 source code.
+    pub html_mode: u8,
+    /// Preview lists the files inside zips.
+    pub zip_list: bool,
+    /// Programs and shortcuts preview as their big icon.
+    pub program_icons: bool,
+    /// EPUB books preview as text.
+    pub epub_text: bool,
+    /// Video/audio last opened from X Finder per folder (lower-cased path →
+    /// (name, unix seconds)).
+    pub last_opened: std::collections::BTreeMap<String, (String, u64)>,
+    /// "Last watched" log: what the players (and X Finder) played, when.
+    #[serde(with = "watch_log_toml")]
+    pub watch_log: super::episodes::Log,
+    /// "Show in folder" from other apps reuses one tab instead of adding one each time.
+    pub reveal_one_tab: bool,
     /// Those tabs (written while `restore_tabs` is on).
     pub last_tabs: Option<TabGroup>,
     /// Sort and view chosen in each folder (lower-cased path → choice),
@@ -127,6 +153,17 @@ pub struct Settings {
     pub saved_commands: Vec<SavedCommand>,
     /// Saved sets of tabs ("Work", "Taxes", …) reopened from the tab menu.
     pub tab_groups: Vec<TabGroup>,
+    /// Named folders on the shelf ("Letters", "Meeting"); shelf-only, they
+    /// become real folders when copied or moved somewhere.
+    pub shelf_groups: Vec<ShelfGroup>,
+}
+
+/// A folder on the shelf.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShelfGroup {
+    pub name: String,
+    pub items: Vec<String>,
 }
 
 /// How one folder was last shown.
@@ -170,6 +207,21 @@ pub struct TabGroup {
     pub active: usize,
     /// Ctrl+Alt+1…9 opens the group; 0 = no shortcut.
     pub shortcut: i32,
+    /// Per tab: pinned, and its live tab group (0 = none).
+    pub pinned: Vec<bool>,
+    pub groups: Vec<u32>,
+    /// The live tab groups (coloured chips in the tab bar).
+    pub live: Vec<LiveGroupSave>,
+}
+
+/// A coloured tab group in the tab bar.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveGroupSave {
+    pub id: u32,
+    pub name: String,
+    pub color: u8,
+    pub collapsed: bool,
 }
 
 pub fn default_tag_names() -> Vec<String> {
@@ -184,6 +236,18 @@ impl Settings {
             .filter(|s| !s.trim().is_empty())
             .cloned()
             .unwrap_or_else(|| super::tags::NAMES[i.min(6)].to_string())
+    }
+}
+
+impl Settings {
+    /// Hands the preview options to the preview module (worker threads read them).
+    pub fn apply_preview(&self) {
+        use super::preview::{EPUB_TEXT, HTML_MODE, PROGRAM_ICONS, ZIP_LIST};
+        use std::sync::atomic::Ordering::Relaxed;
+        HTML_MODE.store(self.html_mode.min(2), Relaxed);
+        ZIP_LIST.store(self.zip_list, Relaxed);
+        PROGRAM_ICONS.store(self.program_icons, Relaxed);
+        EPUB_TEXT.store(self.epub_text, Relaxed);
     }
 }
 
@@ -225,12 +289,24 @@ impl Default for Settings {
             recent_folders: Vec::new(),
             command_history: Vec::new(),
             recent_files: Vec::new(),
+            shelf: Vec::new(),
+            shelf_quiet: false,
+            closed_tabs: Vec::new(),
             restore_tabs: false,
+            remember_episode: true,
+            html_mode: 0,
+            zip_list: true,
+            program_icons: true,
+            epub_text: true,
+            last_opened: Default::default(),
+            watch_log: Default::default(),
+            reveal_one_tab: true,
             last_tabs: None,
             folder_views: Default::default(),
             shortcuts: Default::default(),
             saved_commands: Vec::new(),
             tab_groups: Vec::new(),
+            shelf_groups: Vec::new(),
         }
     }
 }
@@ -257,16 +333,46 @@ impl Settings {
     }
 }
 
+/// TOML has no "none": the watch log is stored as rows of
+/// [path, seconds, stop] with stop -1 when unknown.
+mod watch_log_toml {
+    use super::super::episodes::Log;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(log: &Log, s: S) -> Result<S::Ok, S::Error> {
+        let rows: Vec<(&str, u64, i64)> = log.values().map(|(p, t, stop)| (p.as_str(), *t, stop.map_or(-1, |v| v as i64))).collect();
+        rows.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Log, D::Error> {
+        let rows: Vec<(String, u64, i64)> = Vec::deserialize(d).unwrap_or_default();
+        Ok(rows
+            .into_iter()
+            .map(|(p, t, stop)| (p.to_lowercase(), (p, t, (stop >= 0).then_some(stop as u64))))
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_log_saves() {
+        let mut s = Settings::default();
+        s.watch_log.insert(r"d:\v\a.mp4".into(), (r"D:\v\a.mp4".into(), 5, None));
+        s.watch_log.insert(r"d:\v\b.mp4".into(), (r"D:\v\b.mp4".into(), 7, Some(168)));
+        let text = toml::to_string_pretty(&s).expect("saves");
+        let back: Settings = toml::from_str(&text).expect("loads");
+        assert_eq!(back.watch_log, s.watch_log);
+    }
 
     #[test]
     fn toml_roundtrip_and_defaults() {
         let s = Settings {
             menu_style: MenuStyle::Windows,
             favorites: Some(vec![PathBuf::from(r"C:\Work")]),
-            tab_groups: vec![TabGroup { name: "Work".into(), tabs: vec![r"D:\".into(), "::recent".into()], active: 1, shortcut: 2 }],
+            tab_groups: vec![TabGroup { name: "Work".into(), tabs: vec![r"D:\".into(), "::recent".into()], active: 1, shortcut: 2, ..Default::default() }],
             last_tabs: Some(TabGroup { tabs: vec![r"C:\".into()], ..Default::default() }),
             ..Default::default()
         };

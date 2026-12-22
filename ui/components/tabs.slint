@@ -3,86 +3,197 @@ import { Icons } from "../icons.slint";
 import { Bridge } from "../bridge.slint";
 import { IconButton } from "controls.slint";
 
-// Always visible: click + (or Ctrl+T) for a new tab, middle-click or × to
-// close, drop files on a tab to move/copy them into that tab's folder.
+// Browser-style tabs: compact, left-aligned, + right after them. Pinned
+// tabs are icon-only and first; a tab group shows a coloured chip before its
+// tabs (click: fold them away, right-click: name/colour/ungroup). The ⌄
+// button lists open tabs and recently closed ones.
+
+export global TabColors {
+    public pure function color(i: int) -> color {
+        if i == 0 { return #9aa0a6; }
+        if i == 1 { return #8ab4f8; }
+        if i == 2 { return #f28b82; }
+        if i == 3 { return #fdd663; }
+        if i == 4 { return #81c995; }
+        if i == 5 { return #ff8bcb; }
+        if i == 6 { return #c58af9; }
+        if i == 7 { return #78d9ec; }
+        return #fcad70;
+    }
+}
+
 export component TabBar inherits Rectangle {
     callback tab-clicked();
-    height: 34px;
+    height: 32px;
     background: Theme.toolbar;
 
     HorizontalLayout {
-        padding-left: 8px;
+        padding-left: 6px;
         padding-right: 8px;
-        padding-bottom: 5px;
-        spacing: 4px;
+        padding-bottom: 4px;
+        spacing: 0px;
 
-        for t[i] in Bridge.tabs: Rectangle {
+        list-btn := IconButton {
+            glyph: "sort-down";
+            tip: "Tab history: open and recently closed tabs";
+            icon-size: 12px;
+            clicked => {
+                Bridge.tab-list(self.absolute-position.x, self.absolute-position.y + self.height + 2px);
+            }
+        }
+
+        Rectangle { width: 4px; }
+
+        for t[i] in Bridge.tabs: HorizontalLayout {
             property <bool> active: i == Bridge.active-tab;
-            horizontal-stretch: 1;
-            min-width: 80px;
-            border-radius: Theme.r-control;
-            background: tab-drop.has-drag ? Theme.focus-ring : self.active ? Theme.window : ta.has-hover ? Theme.hover : transparent;
-            drop-shadow-blur: self.active ? 3px : 0px;
-            drop-shadow-color: #00000022;
-            drop-shadow-offset-y: 1px;
-            animate background { duration: Theme.fast; easing: ease-out; }
+            property <color> gcolor: TabColors.color(t.group-color);
+            spacing: 0px;
 
-            tab-drop := DropArea {
-                can-drop(e) => {
-                    return Bridge.can-drop-tab(i, e.data) ? e.proposed-action : DragAction.none;
-                }
-                dropped(e) => {
-                    Bridge.drop-tab(i, e.data);
-                    return e.proposed-action;
-                }
-            }
-
-            ta := TouchArea {
-                clicked => {
-                    Bridge.tab-clicked(i);
-                    root.tab-clicked();
-                }
-                pointer-event(e) => {
-                    if e.kind == PointerEventKind.up && e.button == PointerEventButton.middle {
-                        Bridge.tab-closed(i);
-                    }
-                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
-                        Bridge.tab-context(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                    }
-                }
-            }
-
-            Text {
-                x: 28px;
-                width: parent.width - 56px;
-                height: parent.height;
-                text: t.title;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
-                font-size: Theme.font-small;
-                font-weight: active ? 600 : 400;
-                color: active ? Theme.text : Theme.text-secondary;
-            }
-
-            Rectangle {
-                x: parent.width - self.width - 6px;
-                y: (parent.height - self.height) / 2;
-                width: 18px;
-                height: 18px;
-                border-radius: 4px;
-                visible: ta.has-hover || close-ta.has-hover;
-                background: close-ta.has-hover ? Theme.pressed : transparent;
-                Image {
+            // A group's chip, before its first tab.
+            if t.group-start: Rectangle {
+                width: chip-text.preferred-width + 18px;
+                Rectangle {
                     x: 4px;
-                    y: 4px;
-                    width: 10px;
-                    height: 10px;
-                    source: Icons.glyph("close");
-                    colorize: Theme.text-secondary;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width - 8px;
+                    height: 20px;
+                    border-radius: 6px;
+                    background: chip-ta.has-hover ? gcolor.brighter(10%) : gcolor;
+                    chip-text := Text {
+                        text: t.group-name;
+                        font-size: Theme.font-small;
+                        font-weight: 600;
+                        color: #202124;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
                 }
-                close-ta := TouchArea {
-                    clicked => { Bridge.tab-closed(i); }
+                chip-ta := TouchArea {
+                    clicked => { Bridge.group-clicked(t.group-id); }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                            Bridge.group-context(t.group-id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                }
+            }
+
+            tab := Rectangle {
+                visible: !t.hidden;
+                // Shrinks (down to 70px) when many tabs are open.
+                min-width: t.hidden ? 0px : t.pinned ? 44px : 70px;
+                preferred-width: t.hidden ? 0px : t.pinned ? min(110px, pin-text.preferred-width + 34px) : 190px;
+                max-width: self.preferred-width;
+                horizontal-stretch: 0;
+
+                Rectangle {
+                    x: 2px;
+                    width: parent.width - 4px;
+                    border-radius: Theme.r-control;
+                    background: tab-drop.has-drag ? Theme.focus-ring : active ? Theme.window : ta.has-hover ? Theme.hover : transparent;
+                    drop-shadow-blur: active ? 3px : 0px;
+                    drop-shadow-color: #00000022;
+                    drop-shadow-offset-y: 1px;
+                    animate background { duration: Theme.fast; easing: ease-out; }
+
+                    // Group colour under its tabs.
+                    if t.group-color >= 0: Rectangle {
+                        y: parent.height - 2px;
+                        height: 2px;
+                        x: 0px;
+                        width: parent.width;
+                        background: gcolor;
+                    }
+
+                    Image {
+                        x: t.pinned ? 7px : 9px;
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        source: Icons.glyph("folder");
+                        colorize: active ? Theme.accent : Theme.text-secondary;
+                    }
+
+                    // Pinned: small, short title.
+                    pin-text := Text {
+                        visible: t.pinned;
+                        x: 25px;
+                        width: parent.width - 30px;
+                        height: parent.height;
+                        text: t.title;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        font-size: Theme.font-small - 1px;
+                        color: active ? Theme.text : Theme.text-secondary;
+                    }
+
+                    Text {
+                        visible: !t.pinned;
+                        x: 28px;
+                        width: parent.width - 52px;
+                        height: parent.height;
+                        text: t.title;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        font-size: Theme.font-small;
+                        font-weight: active ? 600 : 400;
+                        color: active ? Theme.text : Theme.text-secondary;
+                    }
+
+                    // Separator between inactive tabs.
+                    if !active && !t.pinned && !ta.has-hover: Rectangle {
+                        x: parent.width + 1px;
+                        y: (parent.height - self.height) / 2;
+                        width: 1px;
+                        height: 14px;
+                        background: Theme.border;
+                    }
+
+                    tab-drop := DropArea {
+                        can-drop(e) => {
+                            return Bridge.can-drop-tab(i, e.data) ? e.proposed-action : DragAction.none;
+                        }
+                        dropped(e) => {
+                            Bridge.drop-tab(i, e.data);
+                            return e.proposed-action;
+                        }
+                    }
+
+                    ta := TouchArea {
+                        clicked => {
+                            Bridge.tab-clicked(i);
+                            root.tab-clicked();
+                        }
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.up && e.button == PointerEventButton.middle && !t.pinned {
+                                Bridge.tab-closed(i);
+                            }
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                                Bridge.tab-context(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !t.pinned && (ta.has-hover || close-ta.has-hover || active);
+                        x: parent.width - self.width - 6px;
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 4px;
+                        background: close-ta.has-hover ? Theme.pressed : transparent;
+                        Image {
+                            x: 4px;
+                            y: 4px;
+                            width: 10px;
+                            height: 10px;
+                            source: Icons.glyph("close");
+                            colorize: Theme.text-secondary;
+                        }
+                        close-ta := TouchArea {
+                            clicked => { Bridge.tab-closed(i); }
+                        }
+                    }
                 }
             }
         }
@@ -96,5 +207,8 @@ export component TabBar inherits Rectangle {
                 root.tab-clicked();
             }
         }
+
+        // Tabs stay compact; the rest of the bar is empty.
+        Rectangle { horizontal-stretch: 1; }
     }
 }

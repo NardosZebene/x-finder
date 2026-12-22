@@ -29,6 +29,10 @@ pub(super) enum MenuCtx {
     Header,
     /// Right-click on a tab.
     Tab(usize),
+    /// Right-click on a tab group's chip.
+    TabGroup(u32),
+    /// Alt+T: the colour tags popup.
+    TagPicker,
 }
 
 pub(super) struct MenuState {
@@ -59,6 +63,22 @@ fn check(id: &str, label: &str, checked: bool) -> MenuEntry {
 
 fn sep() -> MenuEntry {
     MenuEntry { kind: 1, ..entry("", "", "", "", false) }
+}
+
+pub(super) fn header_entry(label: &str) -> MenuEntry {
+    entry("", label, "", "", false)
+}
+
+pub(super) fn check_entry(id: &str, label: String, checked: bool) -> MenuEntry {
+    MenuEntry { checked, ..entry(id, label, "", "", true) }
+}
+
+pub(super) fn sep_entry() -> MenuEntry {
+    sep()
+}
+
+pub(super) fn plain_entry(id: &str, label: String, icon: &str, shortcut: &str) -> MenuEntry {
+    entry(id, label, icon, shortcut, true)
 }
 
 fn submenu(id: &str, label: &str, icon: &str) -> MenuEntry {
@@ -143,6 +163,8 @@ impl App {
         if one_dir {
             items.push(entry("add-sidebar", "Add to Sidebar", "pin", "", true));
         }
+        let shelf_key = crate::commands::key_for(crate::commands::Command::AddToShelf).unwrap_or_default();
+        items.push(entry("add-shelf", "Add to Shelf", "shelf", &shelf_key, true));
         items.extend([
             sep(),
             entry("cut", "Cut", "cut", "Ctrl+X", true),
@@ -300,16 +322,51 @@ impl App {
     pub(super) fn open_tab_menu(&mut self, i: usize, x: f32, y: f32) {
         let many = self.tabs.len() > 1;
         let groups = !self.settings.tab_groups.is_empty();
-        let items = vec![
+        let (pinned, group) = self.tabs.get(i).map_or((false, 0), |t| (t.pinned, t.group));
+        let others: Vec<_> = self.live_groups.iter().filter(|g| g.id != group).collect();
+        let reopen = crate::commands::key_for(Command::ReopenTab).unwrap_or_default();
+        let mut items = vec![
             entry("new-tab", "New Tab", "tab", "Ctrl+T", true),
+            entry("pin-tab", if pinned { "Unpin Tab" } else { "Pin Tab" }, if pinned { "unpin" } else { "pin" }, "", true),
+            sep(),
+            entry("new-group", "Add Tab to New Group", "plus", "", true),
+        ];
+        if !others.is_empty() {
+            items.push(submenu("add-to-group", "Add Tab to Group", "tab"));
+        }
+        if group != 0 {
+            items.push(entry("remove-group", "Remove from Group", "close", "", true));
+        }
+        items.extend([
+            sep(),
             entry("close-tab", "Close Tab", "close", "Ctrl+W", many),
             entry("close-others", "Close Other Tabs", "close", "", many),
+            entry("reopen-tab:0", "Reopen Closed Tab", "recent", &reopen, !self.settings.closed_tabs.is_empty()),
             sep(),
             entry("save-group", "Save Tabs as Group…", "plus", "", true),
             MenuEntry { enabled: groups, ..submenu("groups", "Tab Groups", "tab") },
             MenuEntry { enabled: groups, ..submenu("del-groups", "Delete Group", "trash") },
-        ];
+        ]);
         self.show_menu(MenuCtx::Tab(i), items, Vec::new(), x, y);
+    }
+
+    /// Right-click on a tab group's chip: name, colour, fold, ungroup, close.
+    pub(super) fn open_group_menu(&mut self, gid: u32, x: f32, y: f32) {
+        let Some(g) = self.live_groups.iter().find(|g| g.id == gid).cloned() else { return };
+        let mut items = vec![
+            entry("group-rename", "Name Group…", "rename", "", true),
+            entry("group-toggle", if g.collapsed { "Expand Group" } else { "Collapse Group" }, "tab", "", true),
+            sep(),
+        ];
+        for (k, c) in super::tabs::GROUP_COLORS.iter().enumerate() {
+            items.push(check(&format!("group-color:{k}"), c, g.color as usize == k));
+        }
+        items.extend([
+            sep(),
+            entry("group-ungroup", "Ungroup", "close", "", true),
+            entry("group-close", "Close Group", "trash", "", true),
+        ]);
+        self.show_menu(MenuCtx::TabGroup(gid), items, Vec::new(), x, y);
     }
 
     /// Narrow windows: the toolbar buttons that didn't fit.
@@ -320,13 +377,13 @@ impl App {
             check("toggle-hidden", "Show Hidden Files", self.opts.show_hidden),
             sep(),
             entry("tb-refresh", "Refresh", "refresh", "F5", true),
-            entry("tb-palette", "Command Palette", "terminal", "Ctrl+Shift+P", true),
+            entry("tb-palette", "Command Palette", "terminal", "Ctrl+K", true),
         ];
         // Right edge under the button.
         self.show_menu(MenuCtx::Background, items, Vec::new(), (x + 30.0 - 250.0).max(8.0), y);
     }
 
-    fn show_menu(&mut self, ctx: MenuCtx, items: Vec<MenuEntry>, paths: Vec<PathBuf>, x: f32, y: f32) {
+    pub(super) fn show_menu(&mut self, ctx: MenuCtx, items: Vec<MenuEntry>, paths: Vec<PathBuf>, x: f32, y: f32) {
         let Some(ui) = self.ui() else { return };
         let b = ui.global::<Bridge>();
         b.set_menu_items(ModelRc::new(VecModel::from(items.clone())));
@@ -404,6 +461,11 @@ impl App {
                     })
                     .collect()
             }
+            "add-to-group" => self
+                .live_groups
+                .iter()
+                .map(|g| entry(&format!("add-group:{}", g.id), g.name.clone(), "tab", "", true))
+                .collect(),
             "groups" | "del-groups" => {
                 let open = item.id.as_str() == "groups";
                 self.settings
@@ -448,7 +510,67 @@ impl App {
 
     // ---- actions ------------------------------------------------------------------
 
+    /// Alt+T: colour tags for the selection, picked with 1–7 (0 clears).
+    /// Stays open so several tags can be set; Esc closes it.
+    pub(super) fn open_tag_picker(&mut self) {
+        let model = self.model();
+        let selected = model.selected();
+        if selected.is_empty() {
+            self.note("Select files to tag.");
+            return;
+        }
+        let all = selected.iter().fold(0xFFu8, |m, &i| m & model.tags_at(i));
+        let items = vec![MenuEntry { kind: 4, tags: all as i32, ..entry("tags", "", "", "", true) }];
+        // Just under the first selected item, or mid-window in other views.
+        // The row on screen (sorted), not the entry id: the cursor's row
+        // when it is selected, else the first selected item's.
+        let row = model
+            .cursor()
+            .filter(|c| selected.contains(c))
+            .or(selected.first().copied())
+            .and_then(|e| model.row_of(e))
+            .map_or(-1, |r| r as i32);
+        let (x, y) = self.ui().map_or((300.0, 150.0), |ui| {
+            let (ax, ay) = (ui.invoke_anchor_x(row), ui.invoke_anchor_y(row));
+            if row >= 0 && ax >= 0.0 && ay >= 0.0 {
+                return (ax, ay);
+            }
+            let s = ui.window().size().to_logical(ui.window().scale_factor());
+            ((s.width / 2.0 - 160.0).max(8.0), (s.height / 2.0 - 30.0).max(8.0))
+        });
+        self.show_menu(MenuCtx::TagPicker, items, Vec::new(), x, y);
+    }
+
+    /// Keys while a menu is open: the tag picker's numbers.
+    pub(super) fn menu_key(&mut self, text: &str) -> bool {
+        if !matches!(self.menu.as_ref().map(|m| &m.ctx), Some(MenuCtx::TagPicker)) {
+            return false;
+        }
+        match text.chars().next().and_then(|c| c.to_digit(10)) {
+            Some(0) => self.clear_tags(),
+            Some(n) if (n as usize) <= tags::COLORS => self.toggle_tag(n as usize - 1),
+            _ => return false,
+        }
+        self.open_tag_picker();
+        true
+    }
+
     pub(super) fn menu_pick(&mut self, id: &str) {
+        if matches!(self.menu.as_ref().map(|m| &m.ctx), Some(MenuCtx::TagPicker)) {
+            match id.split_once(':') {
+                Some(("tag", t)) => {
+                    if let Ok(t) = t.parse::<usize>() {
+                        self.toggle_tag(t);
+                    }
+                    return self.open_tag_picker();
+                }
+                _ if id == "remove-tags" => {
+                    self.clear_tags();
+                    return self.open_tag_picker();
+                }
+                _ => {}
+            }
+        }
         let Some(state) = self.menu.take() else { return };
         self.menu_close();
         let paths = state.paths;
@@ -512,6 +634,7 @@ impl App {
                     self.remove_favorite(i);
                 }
             }
+            ("add-shelf", _) => self.add_to_shelf(paths.clone()),
             ("cut", _) => self.run(Command::Cut),
             ("copy", _) => self.run(Command::Copy),
             ("paste", _) => self.run(Command::Paste),
@@ -592,6 +715,46 @@ impl App {
             ("close-tab", _) => {
                 if let MenuCtx::Tab(i) = state.ctx {
                     self.close_tab(i);
+                }
+            }
+            ("pin-tab", _) => {
+                if let MenuCtx::Tab(i) = state.ctx {
+                    self.toggle_pin(i);
+                }
+            }
+            ("new-group", _) => {
+                if let MenuCtx::Tab(i) = state.ctx {
+                    self.new_group_with(i);
+                }
+            }
+            ("add-group", Some(g)) => {
+                if let MenuCtx::Tab(i) = state.ctx {
+                    self.add_to_group(i, g as u32);
+                }
+            }
+            ("remove-group", _) => {
+                if let MenuCtx::Tab(i) = state.ctx {
+                    self.remove_from_group(i);
+                }
+            }
+            ("reopen-tab", Some(k)) => self.reopen_closed(k),
+            ("goto-tab", Some(i)) => {
+                if let Some(g) = self.tabs.get(i).map(|t| t.group) {
+                    if let Some(lg) = self.live_groups.iter_mut().find(|lg| lg.id == g) {
+                        lg.collapsed = false;
+                    }
+                }
+                self.activate(i);
+            }
+            ("group-rename", _) | ("group-toggle", _) | ("group-ungroup", _) | ("group-close", _) | ("group-color", _) => {
+                if let MenuCtx::TabGroup(g) = state.ctx {
+                    match key {
+                        "group-rename" => self.begin_rename_group(g),
+                        "group-toggle" => self.toggle_group(g),
+                        "group-ungroup" => self.ungroup(g),
+                        "group-close" => self.close_group(g),
+                        _ => self.set_group_color(g, arg.unwrap_or(0) as u8),
+                    }
                 }
             }
             ("close-others", _) => {
@@ -862,6 +1025,12 @@ impl App {
         b.set_set_show_recents(self.settings.show_recents);
         b.set_set_show_trash(self.settings.show_trash);
         b.set_set_restore_tabs(self.settings.restore_tabs);
+        b.set_set_remember_episode(self.settings.remember_episode);
+        b.set_set_reveal_one_tab(self.settings.reveal_one_tab);
+        b.set_set_html_mode(self.settings.html_mode as i32);
+        b.set_set_zip_list(self.settings.zip_list);
+        b.set_set_program_icons(self.settings.program_icons);
+        b.set_set_epub_text(self.settings.epub_text);
         b.set_set_app_shortcuts(Self::has_app_shortcuts());
         b.set_set_default_explorer(
             std::env::current_exe().is_ok_and(|exe| finder_rs::core::default_explorer::is_default(&exe)),
@@ -909,6 +1078,7 @@ impl App {
             }
             "close" => {
                 self.stop_recording();
+                b.set_settings_query("".into());
                 b.set_shortcuts_open(false);
                 b.set_settings_open(false);
                 ui.invoke_focus_list();
@@ -941,6 +1111,18 @@ impl App {
                 self.rebuild_places();
             }
             "restore-tabs" => self.settings.restore_tabs = value == 1,
+            "remember-episode" => self.settings.remember_episode = value == 1,
+            "reveal-one-tab" => self.settings.reveal_one_tab = value == 1,
+            "html-mode" | "zip-list" | "program-icons" | "epub-text" => {
+                match key {
+                    "html-mode" => self.settings.html_mode = value.clamp(0, 2) as u8,
+                    "zip-list" => self.settings.zip_list = value == 1,
+                    "program-icons" => self.settings.program_icons = value == 1,
+                    _ => self.settings.epub_text = value == 1,
+                }
+                self.settings.apply_preview();
+                self.schedule_preview();
+            }
             "striped-rows" => {
                 self.settings.striped_rows = value == 1;
                 ui.global::<crate::Theme>().set_striped(value == 1);
@@ -1005,7 +1187,12 @@ impl App {
             self.settings.column_width = b.get_pane_width();
         }
         // "Remember tabs": keep the open tabs for next time.
-        self.settings.last_tabs = self.settings.restore_tabs.then(|| self.current_tabs()).filter(|g| !g.tabs.is_empty());
+        // Without it, pinned tabs are still kept (pinned is pinned).
+        self.settings.last_tabs = if self.settings.restore_tabs {
+            Some(self.current_tabs()).filter(|g| !g.tabs.is_empty())
+        } else {
+            self.pinned_tabs()
+        };
         if let Err(e) = self.settings.save() {
             self.note(format!("Couldn't save settings: {e}"));
         }
